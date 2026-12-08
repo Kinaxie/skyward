@@ -106,6 +106,7 @@ merged, super and the logical partitions in it are not flashed.
 | Xiaomi 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM (Android 17) |
 | Xiaomi 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM (Android 16) |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM (Android 17) |
+| Xiaomi 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM (Android 16) |
 
 ### 🚧 Under construction
 
@@ -120,7 +121,7 @@ not been verified.
 | --- | --- | --- |
 | 🚧 Xiaomi 13 | `fuxi` | OS3.0.309.0.WMCCNXM (Android 16) |
 | 🚧 Xiaomi 13 Pro | `nuwa` | OS3.0.312.0.WMBCNXM (Android 16) |
-| 🚧 Xiaomi 14 | `houji` | OS3.0.307.0.WNCCNXM (Android 16) |
+| 🚧 Xiaomi 14 | `houji` | OS4.0.2.0.XNCCNXM (Android 17) |
 | 🚧 Xiaomi 14 Pro | `shennong` | OS3.0.309.0.WNBCNXM (Android 16) |
 | 🚧 Xiaomi 14 Ultra | `aurora` | OS3.0.308.0.WNACNXM (Android 16) |
 | 🚧 Xiaomi 15 | `dada` | OS4.0.4.0.XOCCNXM (Android 17) |
@@ -162,8 +163,8 @@ phone's model and codename, such as Xiaomi 17 Ultra (nezha). Check it against
 the slot the phone runs from, with the phone in fastboot mode:
 
 ```sh
-unzip skyward-v0.5.1-nezha-OS4.0.4.0.XPACNXM.zip
-fastboot flash recovery skyward-v0.5.1-nezha-OS4.0.4.0.XPACNXM.img
+unzip skyward-v0.5.2-nezha-OS4.0.4.0.XPACNXM.zip
+fastboot flash recovery skyward-v0.5.2-nezha-OS4.0.4.0.XPACNXM.img
 fastboot reboot recovery
 ```
 

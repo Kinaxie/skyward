@@ -9,6 +9,7 @@ use skyward_sys::kmsg;
 use skyward_vab::Slot;
 use std::fs::File;
 use std::io::{Cursor, Read};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
 const PARTITION: &str = "recovery";
@@ -109,9 +110,12 @@ impl Kept {
         let mut failed = Vec::new();
         for &slot in slots {
             let path = image::device(&self.dir, PARTITION, slot);
-            let result = image::flash(&mut Cursor::new(&self.image), len, std::slice::from_ref(&path), &mut |at, _| {
-                progress(done + at, total);
-            });
+            let result = match let_be_written(&path) {
+                Ok(()) => image::flash(&mut Cursor::new(&self.image), len, std::slice::from_ref(&path), &mut |at, _| {
+                    progress(done + at, total);
+                }),
+                Err(e) => Err(e),
+            };
             match result {
                 Ok(()) => written.push(slot),
                 Err(e) => {
@@ -129,6 +133,23 @@ impl Kept {
         }
         Ok(written)
     }
+}
+
+/// A recovery partition is marked read-only where the system is written, as
+/// the phone's own recovery leaves it; the write this recovery has of itself
+/// is the one that has it written at all. Clear that mark so a slot can take
+/// this build.
+fn let_be_written(path: &Path) -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    const BLKROSET: u64 = 0x125d;
+    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    if file.metadata().with_context(|| format!("stat {}", path.display()))?.file_type().is_block_device() {
+        let mut writable: libc::c_int = 0;
+        if unsafe { libc::ioctl(file.as_raw_fd(), BLKROSET as _, &mut writable) } != 0 {
+            return Err(std::io::Error::last_os_error()).with_context(|| format!("let {} be written", path.display()));
+        }
+    }
+    Ok(())
 }
 
 /// What the partition at `path` holds, read past any pages cached of it,
