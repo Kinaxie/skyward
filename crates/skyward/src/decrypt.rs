@@ -2,13 +2,16 @@
 //! own, so the screen keeps up: the keys come from the secure world, and
 //! what a user enters at their screen lock is checked slowly on purpose.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use skyward_binder::driver::Binder;
 use skyward_crypto::data::{self, Closed, Opening};
 use skyward_crypto::keymint::KeyMint;
+use skyward_crypto::refused::Refused;
 use skyward_sys::worker::Worker;
+use std::fs;
+use std::io::ErrorKind;
 use std::os::fd::RawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub enum Job {
     /// Open the partition as far as it opens with nothing a user knows.
@@ -21,7 +24,19 @@ pub enum Job {
 /// How a job ended: what it opened, or why it did not.
 pub enum Ended {
     Opened(Result<Opening, String>),
-    Unlocked(Result<Vec<Closed>, String>),
+    /// The users whose own files are still closed once those of `user`
+    /// opened, or why theirs did not.
+    Unlocked { user: u32, still: Result<Vec<Closed>, NotOpened> },
+}
+
+/// Why what a user entered at their screen lock did not open their own
+/// files.
+pub enum NotOpened {
+    /// The phone's secure hardware turned it down, answering at `at` on
+    /// [`boottime_ms`]'s clock.
+    Refused { how: Refused, at: u64 },
+    /// Anything else, in words for the page.
+    Failed(String),
 }
 
 /// A job done on a thread of its own, which the screen lets go once the
@@ -39,9 +54,7 @@ impl Decryptor {
                 // so a look taken before they are there waits and looks
                 // again rather than saying the partition cannot be opened.
                 Job::Open => Ended::Opened(again_while_starting(|| with_data_keys(data::open_without_credential))),
-                Job::Unlock { closed, user, credential } => {
-                    Ended::Unlocked(with_key_service(|service| data::unlock(service, &closed, user, &credential)))
-                }
+                Job::Unlock { closed, user, credential } => Ended::Unlocked { user, still: unlock(&closed, user, &credential) },
             });
         })?;
         Ok(Decryptor { worker })
@@ -95,15 +108,77 @@ fn again_while_starting<T>(work: impl Fn() -> Result<T, String>) -> Result<T, St
     }
 }
 
-/// Do `work` with the phone's key service, reached afresh for it, and say
-/// why it failed in words for the page.
-pub fn with_key_service<T>(work: impl FnOnce(&KeyMint) -> Result<T>) -> Result<T, String> {
-    let done = (|| {
-        let binder = Binder::open()?;
-        let service = KeyMint::open(&binder)?;
-        work(&service)
-    })();
-    done.map_err(|e| format!("{e:#}{}", key_diagnostics()))
+/// Open the own files of `user` with `credential`, what they entered at
+/// their screen lock, with the phone's key service reached afresh for it;
+/// give the users of `closed` whose own files are still closed, or why
+/// those of `user` did not open. The programs that hold the keys start
+/// behind the screen, so a look taken before they are there waits and
+/// looks again rather than saying the files cannot be opened.
+fn unlock(closed: &[Closed], user: u32, credential: &[u8]) -> Result<Vec<Closed>, NotOpened> {
+    let mut waited = 0;
+    loop {
+        let done = (|| {
+            let binder = Binder::open()?;
+            let service = KeyMint::open(&binder)?;
+            data::unlock(&service, closed, user, credential)
+        })();
+        let ended = done.map_err(|e| match Refused::told_by(&e) {
+            Some(how) => NotOpened::Refused { how, at: boottime_ms() },
+            None => NotOpened::Failed(format!("{e:#}{}", key_diagnostics())),
+        });
+        match ended {
+            Err(NotOpened::Failed(why)) if why.contains("is not running") && waited < 20 => {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                waited += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Milliseconds on the clock that goes on while the phone sleeps, as the
+/// clocks of its secure hardware do.
+pub fn boottime_ms() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
+    assert_eq!(rc, 0, "read the clock that goes on while the phone sleeps");
+    ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000
+}
+
+/// Where the recovery service keeps when the phone's secure hardware next
+/// takes a try at a user's screen lock: a file named after each user it
+/// holds off, holding the time on [`boottime_ms`]'s clock. The hardware
+/// tells how long it holds off only as it answers a try, and asking again
+/// would be another try, so what it told is kept here, where a recovery
+/// service started again finds it for as long as the phone stays on.
+const HELD_OFF: &str = "/skyward/run/held-off";
+
+fn held_off_file(user: u32) -> PathBuf {
+    Path::new(HELD_OFF).join(user.to_string())
+}
+
+/// Keep that the secure hardware takes no try at the screen lock of
+/// `user` until `until` on [`boottime_ms`]'s clock.
+pub fn hold_off(user: u32, until: u64) -> Result<()> {
+    fs::create_dir_all(HELD_OFF).with_context(|| format!("make {HELD_OFF}"))?;
+    // Written beside the file and moved over it whole, so a recovery
+    // service ended meanwhile leaves no file cut short.
+    let (file, writing) = (held_off_file(user), held_off_file(user).with_extension("new"));
+    fs::write(&writing, until.to_string()).with_context(|| format!("write {}", writing.display()))?;
+    fs::rename(&writing, &file).with_context(|| format!("move {} over {}", writing.display(), file.display()))
+}
+
+/// How many milliseconds the secure hardware still holds off tries at the
+/// screen lock of `user`, as far as it told; none once it takes them.
+pub fn held_off(user: u32) -> Result<Option<u64>> {
+    let file = held_off_file(user);
+    let kept = match fs::read_to_string(&file) {
+        Ok(kept) => kept,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("read {}", file.display())),
+    };
+    let until: u64 = kept.parse().with_context(|| format!("{} holds {kept:?}, which is no time", file.display()))?;
+    Ok(until.checked_sub(boottime_ms()).filter(|left| *left > 0))
 }
 
 /// Do `work` with what reaching the data partition takes: the phone's key

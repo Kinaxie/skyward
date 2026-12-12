@@ -19,8 +19,8 @@ pub(super) fn info() -> DeviceInfo {
         model: "Xiaomi 13 Ultra".into(),
         codename: "ishtar".into(),
         soc: None,
-        cpu: Cpu { cores: 8, max_khz: Some(3_187_200) },
-        ram_kib: 15_556_972,
+        cpu: Some(Cpu { cores: 8, max_khz: Some(3_187_200) }),
+        ram_kib: Some(15_556_972),
         panel: Some((W, H)),
         screen: Some(6.73),
         os_version: None,
@@ -28,8 +28,8 @@ pub(super) fn info() -> DeviceInfo {
         locale: None,
         time_zone: None,
         security_patch: None,
-        kernel: "5.15.178".into(),
-        storage: Storage { total: 496_550_785_024, free: None },
+        kernel: Some("5.15.178".into()),
+        storage: Some(Storage { total: 496_550_785_024, free: None }),
         battery: None,
         slot: None,
         snapshot: SnapshotState::None,
@@ -43,6 +43,12 @@ pub(super) fn info() -> DeviceInfo {
 pub(super) fn spot(app: &mut App, f: &Fonts, i: &DeviceInfo, action: Action) -> (f32, f32) {
     let (t, scroll) = (app.theme(), app.top().1);
     let fr = app.frame(f, i);
+    if let Some(h) = fr.menu.as_ref().and_then(|menu| menu.hits.iter().find(|h| h.action == action)) {
+        return h.rect.centre();
+    }
+    if let Some((place, _, _)) = fr.buttons().find(|(_, _, a)| *a == action) {
+        return widgets::button_rect(&t, place).centre();
+    }
     if let Some(h) = fr.hits.iter().find(|h| h.action == action) {
         let (x, y) = h.rect.centre();
         return (x, y - scroll);
@@ -86,26 +92,38 @@ pub(super) fn tap(app: &mut App, f: &Fonts, i: &DeviceInfo, action: Action) -> V
 
 pub(super) fn tap_at(app: &mut App, f: &Fonts, i: &DeviceInfo, action: Action, now: u64) -> Vec<Effect> {
     let (x, y) = spot(app, f, i, action);
-    let mut fx = app.touch(Touch::Down(x, y), f, now);
-    fx.extend(app.touch(Touch::Up, f, now));
+    let mut fx = app.touch(Touch::Down(0, x, y), f, now);
+    fx.extend(app.touch(Touch::Up(0), f, now));
     fx
+}
+
+/// Where the editor page shows column `col` of the row `row` of its view,
+/// at the row's middle height.
+pub(super) fn text_spot(app: &App, row: usize, col: f32) -> (f32, f32) {
+    let l = app.editor_layout();
+    let ed = app.state.editor.as_ref().expect("the editor page shows a file");
+    (l.text_x(ed) + col * l.cell, l.y0 + (row as f32 + 0.5) * l.pitch)
+}
+
+/// Tap the editor's text at column `col` of the row `row` of its view.
+pub(super) fn tap_text(app: &mut App, f: &Fonts, i: &DeviceInfo, row: usize, col: f32, now: u64) {
+    app.frame(f, i);
+    let (x, y) = text_spot(app, row, col);
+    app.touch(Touch::Down(0, x, y), f, now);
+    app.touch(Touch::Up(0), f, now);
+}
+
+/// The file the editor shows, as it stands.
+pub(super) fn ed(app: &App) -> &Editor {
+    app.state.editor.as_ref().expect("the editor page shows a file")
 }
 
 /// Tap the `<`, which stays at the top of the screen.
 pub(super) fn tap_back(app: &mut App, f: &Fonts, i: &DeviceInfo, now: u64) {
     app.frame(f, i);
     let (x, y) = widgets::back_rect(&app.theme()).centre();
-    app.touch(Touch::Down(x, y), f, now);
-    app.touch(Touch::Up, f, now);
-}
-
-/// Tap the round button at the right end of the bar.
-pub(super) fn tap_button(app: &mut App, f: &Fonts, i: &DeviceInfo, now: u64) -> Vec<Effect> {
-    app.frame(f, i);
-    let (x, y) = widgets::button_rect(&app.theme()).centre();
-    let mut fx = app.touch(Touch::Down(x, y), f, now);
-    fx.extend(app.touch(Touch::Up, f, now));
-    fx
+    app.touch(Touch::Down(0, x, y), f, now);
+    app.touch(Touch::Up(0), f, now);
 }
 
 /// `screen` opened from the home page, so there is a page to go back
@@ -167,12 +185,12 @@ pub(super) fn check_slide(mid: &Canvas, ahead: &Canvas, under: &Canvas, y: u32, 
 /// 8 ms five times and lifts 8 ms after its last move. Returns when it
 /// lifted.
 pub(super) fn flick(app: &mut App, f: &Fonts, start: u64, step: f32) -> u64 {
-    app.touch(Touch::Down(700.0, 2400.0), f, start);
+    app.touch(Touch::Down(0, 700.0, 2400.0), f, start);
     for k in 1..=5u64 {
-        app.touch(Touch::Move(700.0, 2400.0 - step * k as f32), f, start + 8 * k);
+        app.touch(Touch::Move(0, 700.0, 2400.0 - step * k as f32), f, start + 8 * k);
     }
     let lift = start + 48;
-    app.touch(Touch::Up, f, lift);
+    app.touch(Touch::Up(0), f, lift);
     lift
 }
 
@@ -183,10 +201,10 @@ pub(super) fn flick(app: &mut App, f: &Fonts, start: u64, step: f32) -> u64 {
 /// instead of the page.
 pub(super) fn scroll_to(app: &mut App, f: &Fonts, to: f32, now: u64) {
     let (from, x) = (app.top().1, app.theme().m.margin / 2.0);
-    app.touch(Touch::Down(x, 2400.0), f, now);
-    app.touch(Touch::Move(x, 2300.0), f, now + 200);
-    app.touch(Touch::Move(x, 2400.0 - (to - from)), f, now + 400);
-    app.touch(Touch::Up, f, now + 800);
+    app.touch(Touch::Down(0, x, 2400.0), f, now);
+    app.touch(Touch::Move(0, x, 2300.0), f, now + 200);
+    app.touch(Touch::Move(0, x, 2400.0 - (to - from)), f, now + 400);
+    app.touch(Touch::Up(0), f, now + 800);
     app.tick(now + 800);
     assert!((app.top().1 - to).abs() < 0.01, "{} {to}", app.top().1);
 }
@@ -231,12 +249,16 @@ pub(super) fn light_on(app: &mut App, f: &Fonts, i: &DeviceInfo, stop: Stop) {
 
 /// Drag the knob of a swipe-to-confirm track all the way across.
 pub(super) fn swipe(app: &mut App, f: &Fonts, i: &DeviceInfo, which: Confirm) -> Vec<Effect> {
+    swipe_at(app, f, i, which, 0)
+}
+
+pub(super) fn swipe_at(app: &mut App, f: &Fonts, i: &DeviceInfo, which: Confirm, now: u64) -> Vec<Effect> {
     let track = app.frame(f, i).hits.iter().find(|h| h.action == Action::Confirm(which)).expect("the track is on the page").rect;
     let y = track.centre().1 - app.top().1;
-    let mut fx = app.touch(Touch::Down(track.x + track.h / 2.0, y), f, 0);
-    fx.extend(app.touch(Touch::Move(track.x + track.w / 2.0, y), f, 0));
-    fx.extend(app.touch(Touch::Move(track.x + track.w, y), f, 0));
-    fx.extend(app.touch(Touch::Up, f, 0));
+    let mut fx = app.touch(Touch::Down(0, track.x + track.h / 2.0, y), f, now);
+    fx.extend(app.touch(Touch::Move(0, track.x + track.w / 2.0, y), f, now));
+    fx.extend(app.touch(Touch::Move(0, track.x + track.w, y), f, now));
+    fx.extend(app.touch(Touch::Up(0), f, now));
     fx
 }
 
@@ -271,9 +293,9 @@ pub(super) fn in_sdcard(f: &Fonts, i: &DeviceInfo) -> App {
 /// be done with it opens.
 pub(super) fn hold_entry(app: &mut App, f: &Fonts, i: &DeviceInfo, index: usize) {
     let (x, y) = spot(app, f, i, Action::OpenEntry(index));
-    app.touch(Touch::Down(x, y), f, 0);
+    app.touch(Touch::Down(0, x, y), f, 0);
     app.tick(LONG_PRESS_MS);
-    app.touch(Touch::Up, f, LONG_PRESS_MS);
+    app.touch(Touch::Up(0), f, LONG_PRESS_MS);
     assert_eq!(app.screen(), Screen::FileInfo);
 }
 
@@ -296,9 +318,20 @@ pub(super) fn joined(name: &str, stage: Joining) -> Wlan {
 }
 
 /// Partitions an image can go to, each of which the phone has in both
-/// slots.
-pub(super) fn slotted(names: &[&str]) -> Vec<FlashTarget> {
-    names.iter().map(|name| FlashTarget { name: name.to_string(), place: FlashPlace::Slotted }).collect()
+/// slots, with room for the image.
+pub(super) fn slotted(names: &[&str]) -> Vec<FlashCandidate> {
+    names.iter().map(|name| offered(name, FlashPlace::Slotted, 256 << 20, true)).collect()
+}
+
+/// A partition an image is offered, with room for `capacity` bytes, which
+/// the image fits in or not.
+pub(super) fn offered(name: &str, place: FlashPlace, capacity: u64, fits: bool) -> FlashCandidate {
+    FlashCandidate { target: FlashTarget { name: name.to_string(), place, likely: true }, capacity, fits }
+}
+
+/// A partition an image can go to that nothing about the image points to.
+pub(super) fn unpointed(name: &str, place: FlashPlace, capacity: u64, fits: bool) -> FlashCandidate {
+    FlashCandidate { target: FlashTarget { name: name.to_string(), place, likely: false }, capacity, fits }
 }
 
 pub(super) fn connected(name: &str) -> Wlan {

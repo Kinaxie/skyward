@@ -404,6 +404,7 @@ untyped_choose = "This package doesn't say its type. Choose an A/B full OTA pack
 not_ab_send = "This package's type is {kind}. Send an A/B full OTA package."
 not_ab_choose = "This package's type is {kind}. Choose an A/B full OTA package."
 other_device = "This package is for {devices}, and this phone is {codename}."
+other_skyward = "This Skyward image is for {device}, and this phone is {codename}."
 other_serial = "This package is only for devices with certain serial numbers, and this phone isn't one of them."
 incremental_send = "An incremental OTA package can't be installed. Send a full OTA package."
 incremental_choose = "An incremental OTA package can't be installed. Choose a full OTA package."
@@ -481,6 +482,15 @@ ip_address = "IP address"
 subnet_mask = "Subnet mask"
 router = "Router"
 forget = "Forget network"
+# The row of the joined network's details that leaves it and keeps its
+# password.
+disconnect = "Disconnect"
+# Under a network in range that was joined before and is kept.
+saved = "Saved"
+# The title over the networks kept that are not in range.
+saved_networks = "Saved networks"
+# Under a network kept that is not in range, and its status in its details.
+out_of_range = "Out of range"
 generation = "Wi-Fi {n}"
 # What the home page says beside its WLAN entry.
 off = "Off"
@@ -564,6 +574,8 @@ none_known = "The server knows of no system update for this phone."
 full_package = "Full OTA package {size}"
 downloading = "Downloading"
 checking_part = "Verifying what was downloaded"
+# Over how far a download has come, while the network joined reaches nothing or none is joined.
+waiting_network = "Waiting for network"
 pause = "Pause"
 pausing = "Pausing"
 paused = "Download paused."
@@ -605,11 +617,15 @@ recovery_log = "Recovery log"
 recovery_log_note = "What the pages, installs and mounts did"
 kernel_log = "Kernel log"
 kernel_log_note = "The kernel's messages since this start"
+system_log = "Logcat"
+system_log_note = "What the phone's own programs logged since this start"
+last_start_log = "Records of the last start"
+last_start_log_note = "The kernel's messages before the restart, and what it wrote if it crashed (pstore)"
 save_to = "Save to"
 temporary = "Temporary folder"
 temporary_note = "/skyward/run/logs, which adb pull copies to a computer"
 folder = "The Skyward/logs folder"
-note = "Each export goes in a folder named by when it was made. A reboot empties the temporary folder."
+note = "Each export goes in a folder named by when it was made, with device.txt, which tells the model, the system's version and how the phone started. A reboot empties the temporary folder."
 export = "Export"
 
 [screenshot]
@@ -624,6 +640,7 @@ install = "Slide to install"
 repair = "Slide to repair"
 change = "Slide to change"
 reboot = "Slide to reboot"
+enter_edl = "Slide to enter EDL"
 wipe = "Slide to wipe"
 flash = "Slide to flash"
 back_up = "Slide to back up"
@@ -672,6 +689,15 @@ filesystems = "Filesystems"
 tap_to_see_why = "Tap to see why"
 no_second_system = "No second system"
 
+# What Skyward started without, as it could not be opened or read, and
+# under each, where the reason is.
+[home.missing]
+vibration = "Vibration isn't available"
+brightness = "Brightness can't be changed"
+settings = "Settings weren't read"
+details = "This phone's details weren't read"
+why = "The log says why"
+
 # What the settings page says beside its Skyward update entry.
 [skyward_update]
 updating = "Updating"
@@ -704,6 +730,8 @@ vibration_intensity = "Vibration intensity"
 general = "General"
 file_transfer = "File transfer"
 file_transfer_note = "When on, a computer can manage the files in internal storage, once it is decrypted."
+adb = "adb debugging"
+adb_note = "When on, a computer gets a root shell on this phone over adb, without the screen lock. adb sideload works either way."
 debugging = "Debugging"
 about = "About"
 
@@ -720,6 +748,14 @@ recovery = "Recovery"
 fastboot_note = "Userspace fastbootd"
 edl_note = "Qualcomm emergency download"
 power_off = "Power off"
+
+# What the reboot page says above its control once emergency download is
+# chosen: what the phone does there, and how it is brought out.
+[reboot.edl]
+once_there = "Once in EDL"
+screen = "The screen stays black and shows nothing. The phone is on, and nothing is wrong with it."
+computer = "A computer connected by cable sees the phone as a Qualcomm 9008 port (USB ID 05c6:9008)."
+leave = "To leave, hold the power key for more than 10 seconds, which forces the phone to restart."
 
 # The readings of the About and All specs pages.
 [specs]
@@ -768,6 +804,19 @@ enter_lock = "Enter the screen lock"
 enter_lock_of = "Enter user {user}'s screen lock"
 checking = "Checking"
 to_see_files = "Decrypt to see the phone's files"
+# Under the title once the phone's secure hardware has turned down what
+# was entered: a pattern, or a PIN or password.
+wrong_pattern = "Wrong pattern"
+wrong_password = "Wrong PIN or password"
+# There too while the hardware takes no further try, for a time it did not
+# tell the length of.
+try_later = "Try again later"
+
+# There too while the hardware takes no further try for a time it told the
+# length of, which the page counts down by the second.
+[decrypt.retry_in]
+one = "Try again in {n} second"
+other = "Try again in {n} seconds"
 
 # The install page: the system on the phone now, and where a package can
 # come from.
@@ -821,6 +870,9 @@ script_output = "Install script output"
 switching_usb = "Switching USB mode"
 to_sideload = "From adb debugging to sideload"
 to_rescue = "From adb debugging to rescue mode"
+# The same two while adb debugging is off.
+to_sideload_adb_off = "To sideload"
+to_rescue_adb_off = "To rescue mode"
 reading_file = "Reading the file"
 opening_data = "Opening the data partition"
 cant_read_yet = "The package can't be read yet"
@@ -833,9 +885,11 @@ rescue_install_note = "With a system update package, flashable zip or partition 
 rescue_getprop_note = "Reads this phone's versions and device details"
 rescue_wipe_note = "Wipes all of this phone's data"
 rescue_note = "The computer needs Android SDK Platform-Tools. Going back leaves rescue mode and switches USB back to adb debugging."
+rescue_note_adb_off = "The computer needs Android SDK Platform-Tools. Going back leaves rescue mode, and adb debugging stays off."
 sideload = "adb sideload <file>"
 sideload_file_note = "With a system update package, flashable zip or partition image as <file>, such as boot.img"
 sideload_note = "The computer needs Android SDK Platform-Tools. Going back stops waiting and switches USB back to adb debugging."
+sideload_note_adb_off = "The computer needs Android SDK Platform-Tools. Going back stops waiting, and adb debugging stays off."
 read = "{p}% read"
 verifying_signature = "Verifying the signature"
 keep_cable = "Keep the cable in until it's read."
@@ -890,9 +944,28 @@ current_slot = "Current slot {slot}"
 other_slot = "Other slot {slot}"
 other_slot_unnamed = "Other slot"
 both_slots = "Both slots"
+# At the end of a logical partition's row: the most super has room to make
+# it hold.
+up_to = "Up to {size}"
+# Under the name of a partition the image is larger than, which can't be
+# chosen.
+too_small = "Too small for this image"
+# Under the name of a logical partition that super can't make as large as
+# the image, which can't be chosen.
+no_room = "super has too little free space for this image"
 overwrites_ends_sideload = "Flashing writes over what the partition holds. Going back cancels it and ends adb sideload on the computer."
 overwrites_leaves_rescue = "Flashing writes over what the partition holds. Going back cancels it and leaves rescue mode."
 overwrites = "Flashing writes over what the partition holds. Going back cancels it."
+# Under the partitions, in place of the swipe to flash, where the image fits
+# in none of them.
+none_fits_ends_sideload = "No partition here has room for this image, so it can't be flashed. Going back ends adb sideload on the computer."
+none_fits_leaves_rescue = "No partition here has room for this image, so it can't be flashed. Going back leaves rescue mode."
+none_fits = "No partition here has room for this image, so it can't be flashed."
+# Under the partitions, in place of the swipe to flash, while none of them is
+# chosen: nothing about the image says which it is for.
+choose_ends_sideload = "Choose the partition to flash this image to. Going back ends adb sideload on the computer."
+choose_leaves_rescue = "Choose the partition to flash this image to. Going back leaves rescue mode."
+choose = "Choose the partition to flash this image to."
 writing = "Writing {p}%"
 verifying = "Verifying {p}%"
 flashing = "Flashing {partition}"
@@ -955,12 +1028,26 @@ all = "All data"
 # All that the cache partition holds.
 everything = "Everything"
 stays = "The system and installed updates stay. The phone has to be set up again afterwards."
+second_system = "The second system, {name}, is kept on the data partition and is removed too."
+# The switch under internal storage, where it holds backups.
+keep_backups = "Keep backups"
 note = "Wiping app data or app caches needs the data partition decrypted first. What is wiped can't be brought back."
+
+# What a factory reset takes of the `n` backups in internal storage.
+[wipe.backups_go]
+one = "{n} backup in internal storage ({size}) is wiped too. To keep it, copy Skyward/backups to a computer or a USB drive first."
+other = "{n} backups in internal storage ({size}) are wiped too. To keep them, copy Skyward/backups to a computer or a USB drive first."
+
+# Under the switch that keeps them: the `n` backups in internal storage.
+[wipe.backups_kept]
+one = "{n} backup in Skyward/backups, {size}"
+other = "{n} backups in Skyward/backups, {size}"
 
 # Exactly what each choice of the wipe page erases.
 [wipe.what]
 app_data = "/data/data, /data/user, /data/user_de, and Android/data and Android/media in internal storage. Apps go back to how they were first installed"
-media = "/data/media: the photos, videos and files in /sdcard"
+media = "/data/media: the photos, videos and files in /sdcard, the backups in Skyward/backups among them"
+media_keeping = "/data/media: the photos, videos and files in /sdcard, except Skyward/backups"
 app_caches = "cache and code_cache in each app's data, and cache in Android/data. Apps make them again as they need them"
 system_caches = "/data/system/package_cache, /data/resource-cache and /data/cache, made again at the next start"
 art = "/data/dalvik-cache, /data/misc/apexdata/com.android.art/dalvik-cache and /data/ota, compiled again at the next start, which then takes longer"
@@ -1014,6 +1101,7 @@ screen_timeout = "timeout"
 vibration_intensity = "intensity strength"
 touch_vibration = "vibrate haptic"
 file_transfer = "mtp usb"
+adb = "usb debug shell root"
 language = "language english"
 time_zone = "timezone"
 reboot = "reboot fastboot bootloader edl"
@@ -1021,7 +1109,7 @@ slot = "slot"
 about = "about version"
 skyward_update = "update upgrade release github"
 specs = "specs"
-license = "license gpl"
+license = "license agpl"
 fonts = "font misans kirkmono"
 
 # The backup page: what to take, where it goes, and how.
@@ -1045,6 +1133,31 @@ verify = "Verify when done"
 verify_note = "Checks the backup's files are whole"
 note = "Backups go in the Skyward/backups folder, named by when they began."
 
+# What a backup left out as it could not be read: the heading, and why,
+# over the paths.
+[backup.naming]
+title = "Name and note"
+name = "Name"
+note = "Note"
+unset = "Not set"
+how = "Both can be left empty: a backup with no name is listed by when it was made. Its folder is named by when it began either way. Tap Done to save them."
+
+[backup.left_out]
+title = "Not in this backup"
+no_key = "Encrypted anew at each start"
+changed = "Changed during the backup"
+failed = "Couldn't be read"
+
+# After the paths listed for one reason, how many more there are.
+[backup.left_out.more]
+one = "and {n} more"
+other = "and {n} more"
+
+# How many entries the backup left out in all.
+[backup.left_out.note]
+one = "{n} item isn't in this backup, and restoring leaves it as it is on this phone. backup.toml in the backup's folder lists it."
+other = "{n} items aren't in this backup, and restoring leaves them as they are on this phone. backup.toml in the backup's folder lists them all."
+
 # The restore page: the backups found, and one of them.
 [restore]
 backups = "Backups"
@@ -1060,6 +1173,7 @@ overwrites = "Restoring writes the backup over what the parts chosen hold now."
 data_note = "The data partition gets its apps and their data, accounts and settings back, with internal storage's Android folder; your own files in internal storage, the screen lock and fingerprints stay as they are. If the data partition was made anew after the backup, as a factory reset does, some apps need signing in to again."
 media_note = "Internal storage gets the backup's files back: a file of the same name is replaced, and the others stay as they are."
 other_version = "This backup is from {was}, and this phone runs {now}. Restoring only one of the boot and system partitions may keep the phone from starting."
+other_slot = "This backup was made from slot {was}. Its boot and system partitions are written to slot {now}, the one this phone runs from now."
 delete = "Delete backup"
 ask_delete = "Delete this backup? It can't be brought back."
 
@@ -1152,8 +1266,7 @@ root = "Root"
 search = "Search files"
 sort_asc = "Ascending"
 sort_desc = "Descending"
-new_folder = "New folder"
-new_folder_note = "Use / to make folders inside, such as home/xxxx; . and .. are not allowed."
+new_folder_hint = "Use / to make folders inside, such as home/xxxx; . and .. are not allowed."
 places = "Places"
 my_phone = "My phone"
 storage_device = "Internal storage"
@@ -1175,10 +1288,73 @@ change_permissions = "Change permissions"
 delete = "Delete"
 ask_delete = "Delete “{name}”? It can't be brought back."
 ask_delete_folder = "Delete “{name}” and everything in it? It can't be brought back."
+# The file manager's title while its entries are ticked and none is yet.
+tick_entries = "Select items"
+# Beside how many entries are ticked, on the page that asks before they
+# are deleted, and under that, over the swipe that deletes them.
+ticked_entries = "Selected"
+ask_delete_ticked = "Delete the items selected, folders with everything in them? They can't be brought back."
 file_info = "File info"
 folder_info = "Folder info"
 # Under the field a new name is typed in.
 rename_note = "A name can't hold “/”. Tap Done to save it."
+# In the list the file manager's second round button opens: have the
+# entries ticked, make a folder, and make a file. The second and the third
+# are also the titles of the pages the folder and the file are named on.
+tick = "Select"
+new_folder = "New folder"
+# Under the field the new folder's name is typed in.
+new_folder_note = "A name can't hold “/”. Tap Done to make the folder."
+new_file = "New file"
+# Under the field the new file's name is typed in. Made, the file opens
+# in the text editor.
+new_file_note = "A name can't hold “/”. Tap Done to make the file and open it."
+
+# The text editor. What can be done with the text selected, or at the
+# cursor, offered beside it.
+[editor]
+cut = "Cut"
+copy = "Copy"
+paste = "Paste"
+select_all = "Select all"
+# In the list the editor's round button opens.
+find_and_replace = "Find and replace"
+go_to_line = "Go to line"
+# In the two fields of the bar that finds and replaces while they are
+# empty: what to look for, and what to put in its place.
+find = "Find"
+replace_with = "Replace with"
+# The bar's two buttons beside the second field: replace the match
+# selected, and replace every match. Both are short.
+replace = "Replace"
+replace_all = "All"
+# On the keyboard's Enter key while it types what to look for: go to the
+# next match.
+next = "Next"
+# The button that goes to the line whose number was typed, and the
+# keyboard's Enter key then.
+go = "Go"
+# Over the text, at the right: the line the cursor is on and how far along
+# it the cursor is, both counted from one. Kept short.
+position = "Ln {line}, Col {col}"
+# The page that asks before a file with changes not saved is left: its
+# title, what it says, and its two choices with what each does under it.
+unsaved_title = "Unsaved changes"
+unsaved = "“{name}” has changes that aren't saved."
+save = "Save"
+save_note = "Writes the changes to the file, then leaves it"
+discard = "Don't save"
+discard_note = "Leaves the file as it was last saved"
+
+# Every match was replaced at once: how many there were.
+[editor.replaced]
+one = "{n} match replaced"
+other = "{n} matches replaced"
+
+# The file manager's title while its entries are ticked: how many are.
+[files.ticked]
+one = "{n} selected"
+other = "{n} selected"
 
 # A file's size as the list writes it, and to the byte.
 [files.size]
@@ -1201,13 +1377,26 @@ sticky = "Sticky"
 [files.clash]
 title = "Name taken"
 there = "“{into}” already holds an entry named “{name}”."
+merge = "Merge"
+merge_note = "Puts what this folder holds into the one there, writing over entries of the same name"
 replace = "Replace"
 replace_note = "Writes over the entry there"
+replace_folder_note = "Deletes the folder there with all it holds, and puts this one in its place"
 skip = "Skip"
 skip_copy = "Keeps the entry there, and doesn't copy this one"
 skip_move = "Keeps the entry there, and doesn't move this one"
 keep_both = "Keep both"
 keep_both_note = "Gives this one a new name"
+# Where several names are taken: over the list of those names, and under
+# the choices. Merging is offered, and replacing tells of the folders,
+# where one of the names is a folder's on both sides.
+several = "“{into}” already holds entries with these names:"
+merge_note_several = "Puts what each folder holds into the folder of its name there, and writes over the other entries"
+replace_note_several = "Writes over the entries there"
+replace_folders_note_several = "Writes over the entries there, deleting each folder there with all it holds"
+skip_copy_several = "Keeps the entries there, and doesn't copy these"
+skip_move_several = "Keeps the entries there, and doesn't move these"
+keep_both_note_several = "Gives these new names"
 
 # Copying, moving or deleting under way, and how it ended short.
 [files.job]
@@ -1228,6 +1417,14 @@ delete_incomplete = "Delete incomplete"
 delete_stopped = "Stopped. Part of it may have been deleted."
 delete_failed = "Couldn't delete it: {why}"
 deleted_items = "{did} of {total} items deleted"
+# Once work on several entries ended short: beside how many of them it was
+# through with, and beside how many it left.
+copied = "Copied"
+not_copied = "Not copied"
+moved = "Moved"
+not_moved = "Not moved"
+deleted = "Deleted"
+not_deleted = "Not deleted"
 
 # The keyboard's keys that are named in words.
 [keyboard]
@@ -1430,16 +1627,31 @@ name_dots = "A name can't be “.” or “..”"
 name_slash = "A name can't hold “/”"
 name_taken = "This folder already has “{name}”"
 renamed = "Renamed"
+# A folder was not made: where it goes is shown read only, or why, as the
+# system says it.
+new_folder_read_only = "A folder can't be made here: this location is read-only"
+new_folder_failed = "Couldn't make the folder: {why}"
+# So for a file that was not made.
+new_file_read_only = "A file can't be made here: this location is read-only"
+new_file_failed = "Couldn't make the file: {why}"
 inside_itself = "“{name}” can't go inside itself"
 already_there = "“{name}” is already in this folder"
+# Several entries picked to move are in the folder shown already.
+all_already_there = "They are already in this folder"
+# The bar under the entries being ticked was used with none ticked.
+choose_entries = "Select items first"
 copied = "Copied"
 moved = "Moved"
 deleted = "Deleted"
 saved = "Saved"
 save_failed = "Couldn't save it: {why}"
 read_failed = "Couldn't read it: {why}"
-too_big_to_edit = "Files over 2 MB can't be edited"
-not_text = "Only UTF-8 text files can be edited"
+too_big_to_edit = "Files over 16 MB can't be edited"
+# A file that holds what no text does, as a program or a picture does.
+not_text = "This file isn't text and can't be edited"
+# A text file opened that holds bytes outside UTF-8: each shows as its two
+# hex digits between angle brackets, and is written back as it was.
+stray_bytes = "Bytes that aren't UTF-8 show as <xx> and are saved unchanged"
 permissions_failed = "Couldn't change the permissions: {why}"
 permissions_unsupported = "Permissions can't be changed here"
 wep_unsupported = "WEP networks aren't supported"
@@ -1459,14 +1671,13 @@ installing = "Installing. Wait for it to finish"
 flashing = "Flashing. Wait for it to finish"
 wiping = "Wiping. Wait for it to finish"
 reading = "Reading the file. Try again shortly"
-unsaved = "Changes aren't saved. Go back again to discard them"
 
 # Skyward's own licence. The languages other than English read `notice`,
 # then the licence's own words in English under `original`.
 [license]
 terms_title = "License"
-terms = "GNU General Public License, version 3 or later (GPL-3.0-or-later)"
-notice = "Skyward is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.\n\nSkyward is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details."
+terms = "GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later)"
+notice = "Skyward is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.\n\nSkyward is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more details."
 original = "Original"
 # Whether the language reads the licence's own words, and so needs no
 # notice ahead of them.

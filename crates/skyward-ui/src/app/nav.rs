@@ -202,11 +202,21 @@ impl App {
                 }
             }
             Screen::Files => {
+                // A list open over the folder closes first; then entries
+                // being ticked are let go, and the folder stays.
+                if climb && self.state.folder_menu {
+                    self.close_menu();
+                    return false;
+                }
+                if climb && self.state.ticked.is_some() {
+                    self.set_ticking(false);
+                    return false;
+                }
                 if climb && let Some(up) = self.state.files.up() {
                     fx.push(Effect::ReadDir(up));
                     return false;
                 }
-                // Leaving the file manager puts a picked entry down.
+                // Leaving the file manager puts picked entries down.
                 self.state.clip = None;
                 self.state.files_query.clear();
                 self.state.files_search = false;
@@ -218,6 +228,8 @@ impl App {
                 self.state.new_folder_rise = 0.0;
                 self.folder_open = None;
                 self.folder_close = None;
+                self.state.ticked = None;
+                self.state.folder_menu = false;
             }
             Screen::Choose(place) => {
                 if climb && let Some(up) = self.state.folder(Screen::Choose(place)).up() {
@@ -242,17 +254,34 @@ impl App {
             }
             Screen::ModuleInfo => self.state.module_at = None,
             Screen::Modules => self.state.modules = None,
-            // Changes not saved are given up only by going back again while
-            // the warning shows.
+            // Going back from the editor first closes what is open over
+            // its text, one thing at a time: the list under its round
+            // button, the bar over the keyboard, then the keyboard. A file
+            // with changes not saved is left only from the page that asks
+            // what to do with them, which opens over the editor.
             Screen::Editor => {
-                let changed = self.state.editor.as_ref().expect("the editor page shows a file").changed;
-                if changed && self.unsaved_warned.is_none_or(|at| now >= at + TOAST_MS) {
-                    self.unsaved_warned = Some(now);
-                    self.say(l.pick(texts::toast::back::UNSAVED), now);
+                let ed = self.state.editor.as_ref().expect("the editor page shows a file");
+                let (menu, bar, keys, changed) = (ed.menu, ed.bar.is_some(), ed.keys, ed.changed());
+                if climb && menu {
+                    self.close_menu();
+                    return false;
+                }
+                if climb && bar {
+                    self.edit_part(EditPart::Do(EditAct::CloseBar), now);
+                    return false;
+                }
+                if climb && keys {
+                    self.edit_part(EditPart::Key(EditKey::HideKeys), now);
+                    return false;
+                }
+                if changed {
+                    if self.screen() != Screen::Unsaved {
+                        self.close_menu();
+                        self.open(Screen::Unsaved);
+                    }
                     return false;
                 }
                 self.state.editor = None;
-                self.unsaved_warned = None;
             }
             // Turning the choice down leaves the entry picked, for another
             // folder.
@@ -301,6 +330,8 @@ impl App {
                 self.state.restore = None;
                 self.state.asking_delete = false;
             }
+            // What was typed and not done with is given up.
+            Screen::BackupName => self.state.naming = None,
             // The page stays while Skyward is updated: once downloaded, the
             // build is written at once, which nothing may cut short.
             Screen::SkywardUpdate => match self.state.skyward_job.as_ref().filter(|j| j.outcome.is_none()).map(|j| j.stage) {
@@ -403,6 +434,13 @@ impl App {
             Screen::Magisk => vec![Effect::ReadMagisk],
             Screen::Modules => vec![Effect::ReadModules],
             Screen::Restore => vec![self.find_backups()],
+            // The wipe page tells what wiping takes of the backups kept in
+            // internal storage, and of a second system.
+            Screen::Wipe => {
+                let systems = self.state.dual_boot.then_some(Effect::ReadSystems);
+                std::iter::once(self.find_backups()).chain(systems).collect()
+            }
+            Screen::Logs => vec![Effect::ReadLogSources],
             Screen::Files => {
                 self.state.files_query.clear();
                 self.state.files_search = false;
@@ -476,10 +514,10 @@ mod tests {
         let mut app = App::new(Screen::Home, W, H, PPD);
         tap(&mut app, &f, &i, Action::Open(Screen::Settings));
         app.frame(&f, &i);
-        app.touch(Touch::Down(700.0, 2400.0), &f, 0);
-        app.touch(Touch::Move(700.0, 2200.0), &f, 0);
-        app.touch(Touch::Move(700.0, 2100.0), &f, 0);
-        app.touch(Touch::Up, &f, 0);
+        app.touch(Touch::Down(0, 700.0, 2400.0), &f, 0);
+        app.touch(Touch::Move(0, 700.0, 2200.0), &f, 0);
+        app.touch(Touch::Move(0, 700.0, 2100.0), &f, 0);
+        app.touch(Touch::Up(0), &f, 0);
         assert_eq!(app.top().1, 300.0);
         tap_back(&mut app, &f, &i, 0);
         assert_eq!(app.screen(), Screen::Home);
@@ -557,9 +595,9 @@ mod tests {
         app.compose(&mut c, &f, &i, "12:00", 0);
         tap_at(&mut app, &f, &i, Action::Open(Screen::Mount), 1000);
         app.compose(&mut c, &f, &i, "12:00", 1000);
-        app.touch(Touch::Down(W as f32 / 2.0, H as f32 / 2.0), &f, 1030);
+        app.touch(Touch::Down(0, W as f32 / 2.0, H as f32 / 2.0), &f, 1030);
         assert!(app.turn.is_none(), "a finger brings it to rest");
-        app.touch(Touch::Up, &f, 1060);
+        app.touch(Touch::Up(0), &f, 1060);
 
         // A page rendered anew since it last showed is not drawn as it
         // stands: what replaces it shows at once.

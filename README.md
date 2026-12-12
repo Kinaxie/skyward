@@ -42,9 +42,14 @@ partition. One that holds an erofs, ext4 or f2fs filesystem goes to any logical
 partition the running slot has in super, which is first made as large as the
 image, as fastbootd makes it. An image that tells nothing of itself goes to the
 partition its file is named after, as `modem.img` goes to modem, where the phone
-has that partition in both slots or as a logical one in super. An image in the
-sparse format is expanded as it is written. While a system update waits to be
-merged, super and the logical partitions in it are not flashed.
+has that partition in both slots or as a logical one in super. The name is read
+up to its first dot and without a slot's suffix, so `system_a.sparse.img` is
+named after system. An image adb sideload sends has no file name: where what it
+holds does not tell its partition, the page lists every partition it can go to,
+and it goes to the one you choose. The page shows the room each partition has
+for the image, and a partition the image does not fit in can't be chosen. An
+image in the sparse format is expanded as it is written. While a system update
+waits to be merged, super and the logical partitions in it are not flashed.
 
 ### Online updates
 
@@ -163,8 +168,8 @@ phone's model and codename, such as Xiaomi 17 Ultra (nezha). Check it against
 the slot the phone runs from, with the phone in fastboot mode:
 
 ```sh
-unzip skyward-v0.5.2-nezha-OS4.0.4.0.XPACNXM.zip
-fastboot flash recovery skyward-v0.5.2-nezha-OS4.0.4.0.XPACNXM.img
+unzip skyward-v0.6.0-nezha-OS4.0.4.0.XPACNXM.zip
+fastboot flash recovery skyward-v0.6.0-nezha-OS4.0.4.0.XPACNXM.img
 fastboot reboot recovery
 ```
 
@@ -174,7 +179,9 @@ Install page. With **Flash Skyward again** on, a system update or zip that write
 over the recovery partitions gets Skyward back in them.
 
 adb in Skyward is a root shell that needs no authorization on the phone: anyone
-with the phone and a cable can reach its storage while it is in recovery.
+with the phone and a cable can reach its storage while it is in recovery. **adb
+debugging** in Settings turns it off, and it stays off across restarts until it is
+turned on again; `adb sideload`, file transfer and fastboot work either way.
 
 ## How dual boot works
 
@@ -311,4 +318,4 @@ for two texts that run into each other.
 
 ## License
 
-[GPL-3.0-or-later](LICENSE)
+[AGPL-3.0-or-later](LICENSE)
