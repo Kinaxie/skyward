@@ -605,7 +605,6 @@ impl App {
             self.state.new_folder = false;
             self.state.new_folder_closing = false;
             self.state.new_folder_default = false;
-            self.state.new_folder_cursor = 0;
             self.state.new_name.clear();
             self.state.new_folder_rise = 0.0;
             self.folder_open = None;
@@ -640,7 +639,7 @@ impl App {
             *file = listed.clone();
         }
         let query = if screen == Screen::Files {
-            self.state.files_query.clone()
+            self.state.files_query.to_string()
         } else {
             String::new()
         };
@@ -705,6 +704,21 @@ mod tests {
         assert!(app.frame(&f, &i).back, "the manager always shows the way out");
         assert!(app.key(Key::Back, 0).is_empty());
         assert_eq!(app.screen(), Screen::Home);
+    }
+
+    #[test]
+    fn tapping_the_start_of_file_search_inserts_before_the_existing_query() {
+        let (f, i) = (fonts(), info());
+        let mut app = in_sdcard(&f, &i);
+        tap(&mut app, &f, &i, Action::FilesSearch);
+        type_text(&mut app, &f, &i, "ip");
+        let theme = app.theme();
+        app.frame(&f, &i);
+        app.touch(Touch::Down(0, theme.m.dp(70.0), theme.m.back_cy), &f, 1000);
+        app.touch(Touch::Up(0), &f, 1040);
+        type_text(&mut app, &f, &i, "z");
+        assert_eq!(app.state.files_query, "zip");
+        assert_eq!(app.state.files.entries.as_ref().unwrap()[0].name, "a.zip");
     }
 
     #[test]
@@ -825,19 +839,25 @@ mod tests {
         app.tick(1000);
         app.frame(&f, &i);
         let default = app.state.new_name.clone();
-        assert_eq!(app.state.new_folder_cursor, default.len());
+        assert_eq!(app.state.new_name.caret(), default.count());
 
-        tap(&mut app, &f, &i, Action::MoveCaret(0));
-        assert_eq!(app.state.new_folder_cursor, 0);
+        let field = app.frame(&f, &i).fields[0].1.clone();
+        let y = field.rect.centre().1;
+        app.touch(Touch::Down(0, field.at(&default, 0), y), &f, 1000);
+        app.touch(Touch::Up(0), &f, 1040);
+        assert_eq!(app.state.new_name.caret(), 0);
         assert!(!app.state.new_folder_default, "the offered name is no longer selected");
         type_text(&mut app, &f, &i, "a");
         assert_eq!(app.state.new_name, format!("a{default}"));
-        assert_eq!(app.state.new_folder_cursor, 1);
+        assert_eq!(app.state.new_name.caret(), 1);
 
-        tap(&mut app, &f, &i, Action::MoveCaret(4));
+        let field = app.frame(&f, &i).fields[0].1.clone();
+        let x = field.at(&app.state.new_name, 2);
+        app.touch(Touch::Down(0, x, y), &f, 1100);
+        app.touch(Touch::Up(0), &f, 1140);
         type_text(&mut app, &f, &i, "b");
         assert_eq!(app.state.new_name, "a新b建文件夹");
-        assert_eq!(app.state.new_folder_cursor, 5);
+        assert_eq!(app.state.new_name.caret(), 3);
     }
 
     #[test]

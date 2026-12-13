@@ -14,6 +14,7 @@ use crate::font::Fonts;
 use crate::geom::Rect;
 use crate::glow::{self, GlowClock};
 use crate::lang::{same, Lang, Text};
+use crate::line::Line;
 use crate::motion::{self, Spring};
 use crate::pages::{self, Band, Ctx};
 use crate::search;
@@ -31,7 +32,7 @@ use skyward_net::release::{Release, Unanswered};
 use skyward_net::saved::{Saved, SavedNetworks, SSID_MAX};
 use skyward_net::supplicant::Security;
 use skyward_net::wlan::{Joined, Network, Power, Stage as Joining, Traffic, Wlan};
-use skyward_systems::{Overview, Who};
+use skyward_systems::{Other, Overview, Who};
 use skyward_vab::{BootSlots, Hold, Slot, SnapshotState, Standing};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -106,6 +107,9 @@ pub enum Screen {
     Settings,
     Reboot,
     Wipe,
+    /// A factory reset: what it leaves of internal storage, what it erases
+    /// and what stays.
+    FactoryReset,
     /// Mounting and unmounting the slot's partitions.
     Mount,
     Install,
@@ -273,7 +277,7 @@ pub enum Confirm {
     Restore,
     /// Start next from the slot chosen on the slot page.
     Slot,
-    /// Erase all user data, as the system offered when it could not start.
+    /// Carry out the factory reset its page has set.
     FactoryReset,
     /// Delete the entry the file page shows.
     DeleteEntry,
@@ -328,6 +332,8 @@ pub enum Action {
     RebootTarget(usize),
     /// Choose or leave out what the wipe page erases.
     WipeItem(Wipe),
+    /// Choose what a factory reset leaves of internal storage.
+    ResetKeep(Keep),
     /// A slider's track: touching or dragging it sets the slider's level.
     Slider(Slider),
     /// Mount or unmount the mount page's partition at this index.
@@ -421,8 +427,6 @@ pub enum Action {
     NewFolderDialog,
     /// Make the folder the file manager's dialog names.
     NewFolderConfirm,
-    /// Put the dialog's cursor at this byte of the name.
-    MoveCaret(usize),
     /// Show the file manager at one of the places it can start from.
     OpenPlace(usize),
     /// Open the file manager's entry at this place in the folder: a folder
@@ -520,6 +524,9 @@ pub enum Action {
     AddNetwork,
     /// Type into this field of the page that adds a network.
     TypeInto(Field),
+    /// The field of a page that has one: a finger on its text puts the
+    /// cursor there.
+    Caret,
     /// Open the protections a network added by hand can have.
     ChooseSecurity,
     /// Take this protection, and close the list.
@@ -750,13 +757,18 @@ pub enum Effect {
     /// recovery runs from the slot's partitions, then show its pages with
     /// [`App::enter_recovery`].
     EnterRecovery,
-    /// Erase all user data, as a factory reset does, telling how it goes
-    /// with [`App::erase_at`] and [`App::erase_ended`].
-    FactoryReset,
-    /// Erase what the wipe page has chosen, [`Wipe::All`] as a factory
-    /// reset does, telling how it goes with [`App::erase_at`],
-    /// [`App::erase_progress`] and [`App::erase_ended`].
+    /// Carry out a factory reset that leaves `keep` of internal storage
+    /// and, with `systems`, the second system, telling how it goes with
+    /// [`App::erase_at`] and [`App::erase_ended`].
+    FactoryReset { keep: Keep, systems: bool },
+    /// Erase what the wipe page has chosen, telling how it goes with
+    /// [`App::erase_at`], [`App::erase_progress`] and [`App::erase_ended`].
     Wipe(Vec<Wipe>),
+    /// Measure what each part of the data partition takes and tell which
+    /// update holds a factory reset back, with [`App::wipe_measured`],
+    /// [`App::wipe_others`], [`App::wipe_modules`] and
+    /// [`App::reset_held`].
+    MeasureWipe,
     /// Install the update held for the user to agree to.
     Install,
     /// Forget what the system asked of the recovery, so that the next start
@@ -886,7 +898,7 @@ enum Drag {
     Press { x: f32, y: f32, action: Option<Action>, edge: Option<bool>, at: u64 },
     /// A finger on a dialog over the page: it answers when the finger
     /// lifts, and nothing behind the dialog moves meanwhile.
-    Modal { action: Option<Action> },
+    Modal { action: Option<Action>, x: f32 },
     /// A press held long enough to have done its work; nothing it does
     /// counts until it lifts.
     Held,
@@ -908,6 +920,12 @@ enum Drag {
     /// Dragging the mark that shows how far down its text the editor's
     /// view stands, held `grab` below the mark's top.
     Thumb { grab: f32 },
+    /// Moving a field's cursor along its text: the field as the page
+    /// showed it when the finger came down, where the finger is across
+    /// the page, which way the field has text out of sight past the end
+    /// the finger is beyond (true for before what it shows), and when
+    /// the cursor next moves on a character that way.
+    Caret { field: widgets::TextBox, x: f32, past: Option<bool>, next: u64 },
     Pattern,
     /// A finger that landed just after the panel lit; nothing it does
     /// counts until it lifts.
@@ -1048,6 +1066,9 @@ const DOUBLE_TAP_DP: f32 = 16.0;
 /// How often the editor's text scrolls a row under a handle of the
 /// selection held past the card's first or last row.
 const HANDLE_SCROLL_MS: u64 = 60;
+/// How often a field's cursor moves on a character under a finger held
+/// past the end of the field, where the field has text out of sight.
+const CARET_CREEP_MS: u64 = 60;
 /// A finger lifted slower than this, in dp per second, leaves the page
 /// where it is.
 const MIN_FLING_DP: f32 = 50.0;
@@ -1495,6 +1516,9 @@ pub struct App {
     /// the decrypt page's grid, is wiped from it.
     pattern_wipe: Option<u64>,
     drag: Drag,
+    /// The field the finger `drag` follows came down on, as the page
+    /// showed its text then.
+    field: Option<widgets::TextBox>,
     /// The finger `drag` follows: the first to come down anywhere but on a
     /// key of the on-screen keyboard, until it lifts. The page follows it
     /// alone; fingers beside it only type.
@@ -1650,6 +1674,7 @@ impl App {
             toast: None,
             pattern_wipe: None,
             drag: Drag::Idle,
+            field: None,
             finger: None,
             key_holds: Vec::new(),
             tracker: Tracker::default(),
@@ -1882,6 +1907,7 @@ impl App {
             Drag::Press { action: Some(Action::OpenEntry(_)), at, .. } => Some(at + LONG_PRESS_MS),
             Drag::Press { action: None, at, .. } if self.screen() == Screen::Editor => Some(at + LONG_PRESS_MS),
             Drag::Handle { at, off, next } if self.handle_past(off, at).is_some() => Some(next),
+            Drag::Caret { past: Some(_), next, .. } => Some(next),
             _ => None,
         };
         let repeat = match self.button {
@@ -1966,6 +1992,13 @@ impl App {
         {
             self.drag = Drag::Handle { off, at, next: now + HANDLE_SCROLL_MS };
             self.pull_handle(rows, off, at);
+        }
+        // A field's cursor held past the end of the field moves on through
+        // the text out of sight there, a character at a time.
+        if let Drag::Caret { past: Some(_), next, .. } = self.drag
+            && now >= next
+        {
+            self.creep_caret(now);
         }
         if let Some((key, Press::Power { spot: Spot { stop: Stop::Hit(Action::OpenEntry(i)), .. }, at, .. })) = self.button
             && now >= at + LONG_PRESS_MS
@@ -2081,7 +2114,6 @@ impl App {
                 self.state.new_folder = false;
                 self.state.new_folder_closing = false;
                 self.state.new_folder_default = false;
-                self.state.new_folder_cursor = 0;
                 self.state.new_name.clear();
                 self.refresh();
             }

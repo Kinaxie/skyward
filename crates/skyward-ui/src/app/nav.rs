@@ -131,7 +131,6 @@ impl App {
                 self.state.new_folder = false;
                 self.state.new_folder_closing = false;
                 self.state.new_folder_default = false;
-                self.state.new_folder_cursor = 0;
                 self.state.new_name.clear();
                 self.state.new_folder_rise = 0.0;
                 self.folder_open = None;
@@ -160,9 +159,12 @@ impl App {
         // Coming back to the list of backups looks for them again: one may
         // have been made, deleted or opened up to be read since. So does
         // coming back to the partitions after work on one, which may have
-        // changed what it holds.
+        // changed what it holds. And so does coming back to a wipe page,
+        // from the decrypt page above all, which opens what is measured
+        // and the backups; the reset page has already looked for both.
         match self.screen() {
             Screen::Restore => fx.push(self.find_backups()),
+            s @ (Screen::Wipe | Screen::FactoryReset) if left != Screen::FactoryReset => fx.extend(self.arrive_at(s)),
             Screen::Filesystem | Screen::Filesystems if left == Screen::PartWork => fx.push(Effect::ReadFilesystems),
             _ => {}
         }
@@ -223,7 +225,6 @@ impl App {
                 self.state.new_folder = false;
                 self.state.new_folder_closing = false;
                 self.state.new_folder_default = false;
-                self.state.new_folder_cursor = 0;
                 self.state.new_name.clear();
                 self.state.new_folder_rise = 0.0;
                 self.folder_open = None;
@@ -434,11 +435,13 @@ impl App {
             Screen::Magisk => vec![Effect::ReadMagisk],
             Screen::Modules => vec![Effect::ReadModules],
             Screen::Restore => vec![self.find_backups()],
-            // The wipe page tells what wiping takes of the backups kept in
-            // internal storage, and of a second system.
-            Screen::Wipe => {
+            // The wipe pages tell what wiping takes of the backups kept in
+            // internal storage and of a second system, and how much each
+            // part holds.
+            Screen::Wipe | Screen::FactoryReset => {
                 let systems = self.state.dual_boot.then_some(Effect::ReadSystems);
-                std::iter::once(self.find_backups()).chain(systems).collect()
+                let measure = self.measure_wipe();
+                std::iter::once(self.find_backups()).chain(systems).chain(std::iter::once(measure)).collect()
             }
             Screen::Logs => vec![Effect::ReadLogSources],
             Screen::Files => {

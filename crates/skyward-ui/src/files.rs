@@ -5,6 +5,7 @@ use crate::fmt;
 use crate::font::{Face, Fonts};
 use crate::geom::Rect;
 use crate::lang::Lang;
+use crate::line::Line;
 use crate::texts;
 use crate::theme::Theme;
 use crate::widgets;
@@ -539,9 +540,8 @@ pub fn new_folder_dialog(
     rise: f32,
     closing: bool,
     selected: bool,
-    text: &str,
-    cursor: usize,
-) -> (Dialog, widgets::Caret) {
+    text: &Line,
+) -> (Dialog, widgets::TextField) {
     let m = &t.m;
     let screen_w = m.w as f32;
     let screen_h = m.h as f32;
@@ -577,7 +577,8 @@ pub fn new_folder_dialog(
     let field_x = card_x + m.inner;
     let field_w = card_w - m.inner * 2.0;
     let field_top = card_y + m.dp(64.0);
-    let (_, caret, text_hits) = widgets::text_field_dialog(&mut c, t, f, field_x, field_w, field_top, text, selected, cursor);
+    let rect = Rect::new(field_x, field_top, field_w, m.dp(56.0));
+    let field = widgets::text_field_dialog(&mut c, t, f, rect, text, selected);
     c.stroke_round_rect(
         field_x,
         field_top,
@@ -653,10 +654,7 @@ pub fn new_folder_dialog(
         rect,
         action: Action::Type(cap),
     }));
-    hits.extend(text_hits.into_iter().map(|(rect, at)| Hit {
-        rect,
-        action: Action::MoveCaret(at),
-    }));
+    hits.push(Hit { rect, action: Action::Caret });
     hits.push(Hit {
         rect: Rect::new(card_x, card_y, card_w, card_h),
         action: Action::Nothing,
@@ -669,7 +667,7 @@ pub fn new_folder_dialog(
         rect: Rect::new(0.0, 0.0, screen_w, screen_h),
         action: Action::Back,
     });
-    (Dialog { canvas: c, x: 0, y: 0, hits }, caret)
+    (Dialog { canvas: c, x: 0, y: 0, hits }, field)
 }
 
 /// What the page says in place of the list, centred below the path, with

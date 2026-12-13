@@ -28,7 +28,7 @@ impl App {
     pub(super) fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
         if self.state.new_folder_closing
-            && matches!(action, Action::Type(_) | Action::MoveCaret(_) | Action::NewFolderConfirm)
+            && matches!(action, Action::Type(_) | Action::Caret | Action::NewFolderConfirm)
         {
             return Vec::new();
         }
@@ -153,6 +153,7 @@ impl App {
                     Switch::AvbVerification => &mut self.state.avb_verification,
                     Switch::KernelSuOnline => &mut self.state.kernel_su_online,
                     Switch::KeepBackups => &mut self.state.keep_backups,
+                    Switch::KeepSystems => &mut self.state.keep_systems,
                     Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
                 };
                 *on = !*on;
@@ -187,24 +188,19 @@ impl App {
                 }
                 self.refresh();
             }
-            // Everything takes in every part, so choosing it leaves the
-            // parts out, and choosing a part on its own leaves it out.
             Action::WipeItem(item) => {
                 let k = WIPES.iter().position(|&w| w == item).expect("the page offers only what it lists");
-                let on = !self.state.wipe[k];
-                match (on, item) {
-                    (true, Wipe::All) => {
-                        self.state.wipe = [false; WIPES.len()];
-                        self.state.wipe[k] = true;
-                    }
-                    (true, _) => {
-                        self.state.wipe[0] = false;
-                        self.state.wipe[k] = true;
-                    }
-                    (false, _) => self.state.wipe[k] = false,
-                }
+                self.state.wipe[k] = !self.state.wipe[k];
                 self.refresh();
             }
+            // What the reset chosen wipes and keeps shows under the
+            // choices, to be read on the way down to its control.
+            Action::ResetKeep(keep) => {
+                self.state.reset_keep = Some(keep);
+                self.refresh();
+            }
+            // A reset that cannot start yet says what it waits for.
+            Action::Confirm(Confirm::FactoryReset) if self.reset_waits(now) => {}
             Action::Confirm(_) => self.say(l.pick(texts::toast::SLIDE_RIGHT), now),
             Action::Slider(_) | Action::Pattern => {}
             Action::Sideload => match self.state.install {
@@ -330,7 +326,7 @@ impl App {
                 self.refresh();
             }
             Action::RenameEntry => {
-                self.state.new_name = self.state.file.as_ref().expect("the file page shows an entry").name.clone();
+                self.state.new_name = self.state.file.as_ref().expect("the file page shows an entry").name.as_str().into();
                 self.state.layer = Layer::Letters;
                 self.open(Screen::Rename);
             }
@@ -438,8 +434,7 @@ impl App {
             Action::NewFolderDialog => {
                 if self.screen() == Screen::Files {
                     self.close_menu();
-                    self.state.new_name = l.pick(texts::files::NEW_FOLDER).to_string();
-                    self.state.new_folder_cursor = self.state.new_name.len();
+                    self.state.new_name = l.pick(texts::files::NEW_FOLDER).into();
                     self.state.layer = Layer::Letters;
                     self.state.new_folder = true;
                     self.state.new_folder_closing = false;
@@ -455,18 +450,6 @@ impl App {
                 }
             }
             Action::NewFolderConfirm => return self.make_folder(now),
-            Action::MoveCaret(at) => {
-                if self.state.new_folder && !self.state.new_folder_closing {
-                    let mut at = at.min(self.state.new_name.len());
-                    while at > 0 && !self.state.new_name.is_char_boundary(at) {
-                        at -= 1;
-                    }
-                    self.state.new_folder_default = false;
-                    self.state.new_folder_cursor = at;
-                    self.edits += 1;
-                    self.refresh();
-                }
-            }
             Action::OpenPlace(i) => {
                 let mut places = vec!["/sdcard"];
                 if self.state.usb_drive.is_some() {
@@ -479,7 +462,6 @@ impl App {
                     self.state.new_folder = false;
                     self.state.new_folder_closing = false;
                     self.state.new_folder_default = false;
-                    self.state.new_folder_cursor = 0;
                     self.state.new_name.clear();
                     self.state.new_folder_rise = 0.0;
                     self.folder_open = None;
@@ -755,7 +737,7 @@ impl App {
             }
             Action::Rescan => return vec![Effect::ScanWlan],
             Action::AddNetwork => {
-                self.state.adding = Some(Adding { name: String::new(), security: Security::Open, field: Field::Name, choosing: false });
+                self.state.adding = Some(Adding { name: Line::default(), security: Security::Open, field: Field::Name, choosing: false });
                 self.state.password.clear();
                 self.state.show_password = false;
                 self.state.layer = Layer::Letters;
@@ -784,6 +766,14 @@ impl App {
                     a.field = Field::Name;
                 }
                 self.refresh();
+            }
+            // The keyboard types into the page's one field already; where
+            // on it the finger is puts its cursor, as the touch is read.
+            Action::Caret => {
+                if self.state.new_folder && self.state.new_folder_default {
+                    self.state.new_folder_default = false;
+                    self.refresh();
+                }
             }
             Action::CloseChoices => {
                 self.state.adding.as_mut().expect("the protections open on the page that adds a network").choosing = false;
@@ -977,17 +967,17 @@ impl App {
         vec![Effect::Mkdir { path: self.state.files.path.clone(), name }]
     }
 
-    /// The text the keyboard types into on this page.
-    fn typing(&mut self) -> &mut String {
+    /// The field the keyboard types into on this page, where the page has
+    /// fields: the lock's code is typed with no field to show it.
+    pub(super) fn typing(&mut self) -> Option<&mut Line> {
         if self.state.new_folder {
-            return &mut self.state.new_name;
+            return Some(&mut self.state.new_name);
         }
-        match self.screen() {
+        Some(match self.screen() {
             Screen::Search => &mut self.state.search,
-            Screen::Files => &mut self.state.files_query,
-            Screen::Decrypt => &mut self.state.code,
+            Screen::Files | Screen::FileSearch => &mut self.state.files_query,
+            Screen::Editor => return self.state.editor.as_mut().and_then(Editor::bar_field),
             Screen::Rename | Screen::NewFolder | Screen::NewFile => &mut self.state.new_name,
-            Screen::FileSearch => &mut self.state.files_query,
             Screen::WlanPassword => &mut self.state.password,
             Screen::WlanAdd => {
                 let a = self.state.adding.as_mut().expect("the page adds a network");
@@ -1003,8 +993,31 @@ impl App {
                     BackupField::Note => &mut naming.note,
                 }
             }
-            s => panic!("{s:?} has no text field"),
+            _ => return None,
+        })
+    }
+
+    /// A character typed on this page's keyboard, or with none the key
+    /// that takes one away: into the field where its cursor stands, or
+    /// onto the end of the lock's code.
+    fn typed(&mut self, ch: Option<char>) {
+        if self.screen() == Screen::Decrypt {
+            match ch {
+                Some(ch) => self.state.code.push(ch),
+                None => {
+                    self.state.code.pop();
+                }
+            }
+        } else {
+            let field = self.typing().expect("the keyboard types into a field");
+            match ch {
+                Some(ch) => field.insert(ch),
+                None => {
+                    field.backspace();
+                }
+            }
         }
+        self.edits += 1;
     }
 
     /// A key of the on-screen keyboard. A capital lasts one letter; return
@@ -1016,7 +1029,6 @@ impl App {
             && matches!(cap, Cap::Char(_) | Cap::Space | Cap::Backspace)
         {
             self.state.new_name.clear();
-            self.state.new_folder_cursor = 0;
             self.state.new_folder_default = false;
         }
         if self.screen() == Screen::Decrypt {
@@ -1025,41 +1037,13 @@ impl App {
         match cap {
             Cap::Char(ch) => {
                 let shifted = self.state.layer == Layer::Shifted;
-                if self.state.new_folder {
-                    let ch = if shifted { ch.to_ascii_uppercase() } else { ch };
-                    let at = self.state.new_folder_cursor.min(self.state.new_name.len());
-                    self.state.new_name.insert(at, ch);
-                    self.state.new_folder_cursor = at + ch.len_utf8();
-                } else {
-                    self.typing().push(if shifted { ch.to_ascii_uppercase() } else { ch });
-                }
-                self.edits += 1;
+                self.typed(Some(if shifted { ch.to_ascii_uppercase() } else { ch }));
                 if shifted {
                     self.state.layer = Layer::Letters;
                 }
             }
-            Cap::Space => {
-                if self.state.new_folder {
-                    let at = self.state.new_folder_cursor.min(self.state.new_name.len());
-                    self.state.new_name.insert(at, ' ');
-                    self.state.new_folder_cursor = at + 1;
-                } else {
-                    self.typing().push(' ');
-                }
-                self.edits += 1;
-            }
-            Cap::Backspace => {
-                if self.state.new_folder {
-                    let at = self.state.new_folder_cursor.min(self.state.new_name.len());
-                    if let Some((prev, _)) = self.state.new_name[..at].char_indices().next_back() {
-                        self.state.new_name.replace_range(prev..at, "");
-                        self.state.new_folder_cursor = prev;
-                    }
-                } else {
-                    self.typing().pop();
-                }
-                self.edits += 1;
-            }
+            Cap::Space => self.typed(Some(' ')),
+            Cap::Backspace => self.typed(None),
             Cap::Shift => {
                 self.state.layer = if self.state.layer == Layer::Shifted { Layer::Letters } else { Layer::Shifted };
             }
@@ -1087,7 +1071,7 @@ impl App {
                 // A name the folder cannot take is turned down here, in
                 // the user's words; an unchanged one leaves the page.
                 Screen::Rename => {
-                    let name = self.state.new_name.clone();
+                    let name = self.state.new_name.to_string();
                     let current = &self.state.file.as_ref().expect("the file page shows an entry").name;
                     let taken = self.state.files.entries.as_ref().is_ok_and(|entries| entries.iter().any(|e| e.name == name));
                     match name.as_str() {
@@ -1102,7 +1086,7 @@ impl App {
                 // So is the name of a folder or a file to make, which the
                 // folder shown must not list already.
                 screen @ (Screen::NewFolder | Screen::NewFile) => {
-                    let name = self.state.new_name.clone();
+                    let name = self.state.new_name.to_string();
                     let taken = self.state.files.entries.as_ref().is_ok_and(|entries| entries.iter().any(|e| e.name == name));
                     let into = self.state.files.path.clone();
                     match name.as_str() {
@@ -1123,7 +1107,7 @@ impl App {
                     match refused(l, network.security, &self.state.password) {
                         Some(why) => self.say(why, now),
                         None => {
-                            let password = Secret(std::mem::take(&mut self.state.password));
+                            let password = Secret(self.state.password.take());
                             let mut fx = self.back(now);
                             fx.push(self.join_wlan(network.ssid, network.name, network.security, password, false));
                             return fx;
@@ -1149,9 +1133,9 @@ impl App {
                             self.say(&why, now)
                         }
                         None => {
-                            let (name, security) = (a.name.clone(), a.security);
+                            let (name, security) = (a.name.to_string(), a.security);
                             let password = match security.password() {
-                                true => Secret(std::mem::take(&mut self.state.password)),
+                                true => Secret(self.state.password.take()),
                                 false => Secret::default(),
                             };
                             let mut fx = self.back(now);
@@ -1165,7 +1149,9 @@ impl App {
         }
         // What is typed shows above the keyboard, which stays as it was
         // while its keys do.
-        if matches!(self.screen(), Screen::Files | Screen::FileSearch) {
+        if self.state.new_folder {
+            self.refresh();
+        } else if matches!(self.screen(), Screen::Files | Screen::FileSearch) {
             self.state.files.set_query(&self.state.files_query);
             self.refresh();
         } else if matches!(cap, Cap::Char(_) | Cap::Space | Cap::Backspace) && self.state.layer == layer {
@@ -1260,7 +1246,11 @@ impl App {
                 (Some(Ok(slots)), _) => self.say(&texts::toast::slot_already_next(l, slots.active.letter()), now),
                 _ => self.say(l.pick(texts::slot::UNREADABLE), now),
             },
-            Confirm::FactoryReset => fx.push(Effect::FactoryReset),
+            Confirm::FactoryReset => {
+                if let (Some(keep), false) = (self.state.reset_keep, self.reset_waits(now)) {
+                    fx.push(Effect::FactoryReset { keep, systems: self.state.keeps_systems() });
+                }
+            }
             Confirm::Avb => {
                 let unlocked = self.state.avb.as_ref().is_some_and(|s| s.as_ref().is_ok_and(|s| s.unlocked));
                 if !self.state.avb_writable && (!self.state.avb_verity || !self.state.avb_verification) {

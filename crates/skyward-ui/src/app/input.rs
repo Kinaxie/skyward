@@ -143,6 +143,7 @@ impl App {
             Touch::Down(_, x, y) => {
                 self.tracker.clear();
                 self.tracker.add(now, y);
+                self.field = None;
                 // Under a list open from a round button nothing answers: a
                 // finger on a choice of it presses that, and one anywhere
                 // else closes the list and does nothing more.
@@ -178,7 +179,8 @@ impl App {
                         fx.push(Effect::Haptic);
                     }
                     self.finger = Some(finger);
-                    self.drag = Drag::Modal { action };
+                    self.field = action.and_then(|action| self.field_of(action));
+                    self.drag = Drag::Modal { action, x };
                     return fx;
                 }
                 // The first page has nothing to go back to: its edges are
@@ -228,13 +230,19 @@ impl App {
                 if self.state.vibrate && matches!(action, Some(Action::Type(_))) {
                     fx.push(Effect::Haptic);
                 }
+                // A finger on a field puts the field's cursor as it lifts
+                // or slides along the text.
+                self.field = action.and_then(|action| self.field_of(action));
                 // A row of the page darkens behind its words a moment after
                 // the finger lands on it, if the finger stays.
                 let row = hit
                     .filter(|&(a, r)| self.frame.as_ref().is_some_and(|fr| fr.hits.contains(&Hit { rect: r, action: a })))
                     .filter(|&(a, r)| {
-                        row_wide(&t, r)
-                            && !matches!(a, Action::Open(Screen::Search) | Action::Confirm(_) | Action::TypeInto(_) | Action::TypeIntoBackup(_) | Action::Edit(_))
+                        let plain = !matches!(
+                            a,
+                            Action::Open(Screen::Search) | Action::Confirm(_) | Action::TypeInto(_) | Action::TypeIntoBackup(_) | Action::Caret | Action::Edit(_)
+                        );
+                        row_wide(&t, r) && plain
                     })
                     .map(|(_, r)| r);
                 self.drag = match hit {
@@ -298,6 +306,14 @@ impl App {
                         Some(from_left) if dx.abs() > slop && dx.abs() > dy.abs() => {
                             self.dirty = true;
                             Drag::Edge { start: x0 + sidebar_w, from_left, armed: false, x: x + sidebar_w, cy: y0 - m.dp(CUE_LIFT_DP) }
+                        }
+                        // A finger sliding along a field takes the field's
+                        // cursor with it, the keyboard typing into that
+                        // field from then on.
+                        _ if dx.abs() > slop && dx.abs() > dy.abs() && self.field.is_some() => {
+                            let field = self.field.take().expect("the finger came down on a field");
+                            fx.extend(self.act(action.expect("a field answers the finger on it"), now));
+                            self.drag_caret(field, x, now + CARET_CREEP_MS)
                         }
                         // A finger sliding off a choice of a list open
                         // over the page lets the choice go, and the page
@@ -368,7 +384,14 @@ impl App {
                     self.tracker.add(now, y);
                     self.drag = self.scroll_history(last, y, carry, pitch);
                 }
-                Drag::Modal { action } => self.drag = Drag::Modal { action },
+                Drag::Modal { action: Some(Action::Caret), x: start }
+                    if !self.state.new_folder_closing && (x - start).abs() > slop && self.field.is_some() =>
+                {
+                    let field = self.field.take().expect("the finger came down on the dialog field");
+                    fx.extend(self.act(Action::Caret, now));
+                    self.drag = self.drag_caret(field, x, now + CARET_CREEP_MS);
+                }
+                modal @ Drag::Modal { .. } => self.drag = modal,
                 Drag::Handle { off, next, .. } => {
                     self.move_handle(off, (x, y));
                     self.drag = Drag::Handle { off, at: (x, y), next };
@@ -377,6 +400,7 @@ impl App {
                     self.drag_thumb(grab, y);
                     self.drag = Drag::Thumb { grab };
                 }
+                Drag::Caret { field, next, .. } => self.drag = self.drag_caret(field, x, next),
                 Drag::Waking => self.drag = Drag::Waking,
                 Drag::Held => self.drag = Drag::Held,
                 Drag::Idle => {}
@@ -392,11 +416,17 @@ impl App {
                 Drag::Press { x, y, action: None | Some(Action::Edit(EditPart::Thumb)), .. } if self.screen() == Screen::Editor => {
                     self.text_tapped(x, y + scroll, now)
                 }
-                Drag::Press { action: Some(a), .. } => {
+                Drag::Press { x, action: Some(a), .. } => {
                     if let Some(p) = &mut self.row_press {
                         p.lift(now);
                     }
+                    let field = self.field.take();
                     fx.extend(self.act(a, now));
+                    // A tap on a field also puts its cursor where the
+                    // finger was.
+                    if let Some(field) = field {
+                        self.put_caret(&field, x);
+                    }
                 }
                 Drag::Handle { .. } => self.drop_handle(),
                 Drag::History { pitch, .. } => {
@@ -448,7 +478,13 @@ impl App {
                     }
                 }
                 Drag::Pattern => fx.extend(self.drawn(now)),
-                Drag::Modal { action: Some(a) } => fx.extend(self.act(a, now)),
+                Drag::Modal { action: Some(a), x } => {
+                    let field = self.field.take();
+                    fx.extend(self.act(a, now));
+                    if !self.state.new_folder_closing && let Some(field) = field {
+                        self.put_caret(&field, x);
+                    }
+                }
                 // Let go, the strength slider taps the motor as strongly as
                 // it was left at.
                 Drag::Slider(Slider::Vibration, _) if self.state.vibrate => fx.push(Effect::Haptic),

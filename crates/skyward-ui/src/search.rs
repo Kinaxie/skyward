@@ -76,6 +76,9 @@ pub const ENTRIES: &[Entry] = &[
     entry(texts::local::TIME_FORMAT, SETTINGS, Screen::TimeFormat, same("shijiangeshi sjgs timeformat 12 24")),
     entry(texts::local::ALWAYS_ON_DATE, SETTINGS, Screen::AodDate, same("xipingriqi xprq aod date")),
     entry(texts::local::OUTPUT_TITLE, ADVANCED, Screen::Output, same("shuchu sc output log")),
+    // After the settings: in some languages its title holds their name,
+    // and whoever types that name looks for them.
+    entry(texts::wipe::RESET, page::WIPE, Screen::FactoryReset, keys::FACTORY_RESET),
     entry(page::REBOOT, HOME, Screen::Reboot, keys::REBOOT),
     entry(texts::slot::BOOT_SLOT, page::REBOOT, Screen::Slot, keys::SLOT),
     entry(page::ABOUT, SETTINGS, Screen::About, keys::ABOUT),
@@ -186,6 +189,8 @@ mod tests {
     fn skyward_is_updated_from_its_own_page() {
         assert_eq!(titles("skyward"), ["Skyward 更新"]);
         assert_eq!(titles("gengxin"), ["系统更新", "Skyward 更新"]);
+        assert_eq!(titles("hfccsz"), ["恢复出厂设置"]);
+        assert_eq!(titles("设置"), ["设置", "恢复出厂设置"], "the settings come before a title that holds their name");
         assert!(find_on("skyward", Lang::Hans, |s| s != Screen::SkywardUpdate).is_empty());
     }
 

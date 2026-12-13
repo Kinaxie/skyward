@@ -52,6 +52,8 @@ pub enum Switch {
     KernelSuOnline,
     /// Leave the backups in internal storage when it is wiped.
     KeepBackups,
+    /// Leave the second system when a factory reset keeps files.
+    KeepSystems,
 }
 
 /// Which root manager patches the new slot after an install. Only one may
