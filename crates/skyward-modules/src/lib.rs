@@ -9,38 +9,79 @@ pub mod modprobe;
 /// ramdisk's modules under /lib/modules, the vendor_dlkm and vendor
 /// partitions where they are mounted, and the kernel's own modules in
 /// system_dlkm, which it also keeps in one folder.
-pub fn source_dir(source: &str) -> Result<PathBuf> {
-    Ok(PathBuf::from(match source {
-        "vendor_boot" => "/lib/modules",
-        "vendor_dlkm" => "/vendor_dlkm/lib/modules",
-        "vendor" => "/vendor/lib/modules",
-        "system_dlkm" => "/system_dlkm/flatten/lib/modules",
-        _ => bail!("unknown module source {source:?}"),
-    }))
+pub fn source_dirs(sources: &[String]) -> Result<Vec<PathBuf>> {
+    let mut dirs = Vec::new();
+    for source in sources {
+        let paths: &[&str] = match source.as_str() {
+            "vendor_boot" => &["/lib/modules"],
+            "vendor_dlkm" => &["/vendor_dlkm/lib/modules"],
+            "vendor" => &["/vendor/lib/modules"],
+            "system_dlkm" => &["/system_dlkm/flatten/lib/modules", "/system_dlkm/lib/modules"],
+            _ => bail!("unknown module source {source:?}"),
+        };
+        dirs.extend(paths.iter().map(PathBuf::from));
+    }
+    Ok(dirs)
 }
 
 /// Load `names` (module names without `.ko`) with their dependencies. Each
 /// comes from the first of `dirs` that holds it, and its dependencies from
 /// that directory's modules.dep; a module the kernel already has counts as
-/// loaded. Returns the files loaded, dependencies first.
+/// loaded. Each requested root is inserted with its dependencies before the
+/// next root is resolved. Returns the files loaded, dependencies first.
 pub fn load(dirs: &[PathBuf], names: &[String]) -> Result<Vec<PathBuf>> {
-    let mut loaded = Vec::new();
+    load_with(dirs, names, |path| insmod(path, ""))
+}
+
+fn load_with(
+    dirs: &[PathBuf],
+    names: &[String],
+    mut insert: impl FnMut(&Path) -> Result<()>,
+) -> Result<Vec<PathBuf>> {
+    let mut resolver = Resolver { dirs, graphs: BTreeMap::new(), seen: BTreeSet::new(), order: Vec::new() };
     for name in names {
         let file = format!("{name}.ko");
-        let dir = dirs
-            .iter()
-            .find(|d| d.join(&file).is_file())
-            .ok_or_else(|| anyhow!("{file} is in none of {dirs:?}"))?;
-        let graph = parse_dep(dir)?;
-        for m in graph.load_order(std::slice::from_ref(&file)) {
-            let path = graph
-                .resolve_path(&m)
-                .ok_or_else(|| anyhow!("{m} is listed in {}/modules.dep but missing", dir.display()))?;
-            insmod(&path, "")?;
-            loaded.push(path);
+        let (source, path) = resolver.locate(&file).ok_or_else(|| anyhow!("{file} is in none of {dirs:?}"))?;
+        let first_new = resolver.order.len();
+        resolver.visit(source, &file, path)?;
+        for path in &resolver.order[first_new..] {
+            insert(path)?;
         }
     }
-    Ok(loaded)
+    Ok(resolver.order)
+}
+
+struct Resolver<'a> {
+    dirs: &'a [PathBuf],
+    graphs: BTreeMap<usize, ModuleGraph>,
+    seen: BTreeSet<PathBuf>,
+    order: Vec<PathBuf>,
+}
+
+impl Resolver<'_> {
+    fn locate(&self, file: &str) -> Option<(usize, PathBuf)> {
+        self.dirs.iter().enumerate().find_map(|(i, dir)| find_file(dir, file).map(|path| (i, path)))
+    }
+
+    fn visit(&mut self, source: usize, file: &str, path: PathBuf) -> Result<()> {
+        if !self.seen.insert(path.clone()) {
+            return Ok(());
+        }
+        let dir = &self.dirs[source];
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.graphs.entry(source) {
+            entry.insert(parse_dep(dir)?);
+        }
+        let deps = self.graphs[&source].deps.get(file).cloned().unwrap_or_default();
+        for dep in deps {
+            // Duplicate files can have different dependency rows. Stay in this tree until a file is absent.
+            let (next, path) = self.graphs[&source].resolve_path(&dep).map(|p| (source, p))
+                .or_else(|| self.locate(&dep))
+                .ok_or_else(|| anyhow!("{dep}, needed by {file} in {}, is in none of {:?}", dir.display(), self.dirs))?;
+            self.visit(next, &dep, path)?;
+        }
+        self.order.push(path);
+        Ok(())
+    }
 }
 
 /// A `modules.dep` graph: each module file mapped to the module files it
@@ -112,24 +153,23 @@ impl ModuleGraph {
     }
 
     pub fn resolve_path(&self, module: &str) -> Option<PathBuf> {
-        let direct = self.base.join(module);
-        if direct.exists() {
-            return Some(direct);
-        }
         find_file(&self.base, module)
     }
 }
 
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
-    let rd = fs::read_dir(dir).ok()?;
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            if let Some(f) = find_file(&p, name) {
-                return Some(f);
-            }
-        } else if p.file_name().map(|s| s == name).unwrap_or(false) {
-            return Some(p);
+    let direct = dir.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let child = entry.path();
+        // A nested tree with its own depfile belongs to a different kernel or page size.
+        if !child.join("modules.dep").is_file() && let Some(path) = find_file(&child, name) {
+            return Some(path);
         }
     }
     None
@@ -207,6 +247,90 @@ mod tests {
         let g = ModuleGraph { base: PathBuf::new(), deps };
         let order = g.load_order(&["a.ko".to_string()]);
         assert_eq!(order, vec!["c.ko", "b.ko", "a.ko"]);
+    }
+
+    fn resolve(dirs: &[PathBuf], names: &[String]) -> Result<Vec<PathBuf>> {
+        load_with(dirs, names, |_| Ok(()))
+    }
+
+    fn source(root: &Path, dir: &str, table: &str, files: &[&str]) -> PathBuf {
+        let dir = root.join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("modules.dep"), table).unwrap();
+        for file in files {
+            fs::write(dir.join(file), []).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn inserts_resolved_roots_once_before_a_later_root_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vendor = source(tmp.path(), "vendor", "radio.ko: shared.ko\nwifi.ko: shared.ko", &["radio.ko", "wifi.ko"]);
+        let system = source(tmp.path(), "system", "shared.ko:", &["shared.ko"]);
+        let dirs = [vendor.clone(), system.clone()];
+        let names = ["radio".into(), "wifi".into(), "missing".into()];
+        let mut inserted = Vec::new();
+        let error = load_with(&dirs, &names, |path| {
+            inserted.push(path.to_path_buf());
+            Ok(())
+        }).unwrap_err();
+
+        assert!(error.to_string().contains("missing.ko"), "{error}");
+        assert_eq!(inserted, [system.join("shared.ko"), vendor.join("radio.ko"), vendor.join("wifi.ko")]);
+    }
+
+    #[test]
+    fn dependencies_stay_with_the_requesting_source_until_the_file_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let boot = source(tmp.path(), "boot", "cfg80211.ko:\n", &["cfg80211.ko"]);
+        let vendor = source(tmp.path(), "vendor", concat!(
+            "/vendor/lib/modules/fig.ko: /vendor/lib/modules/cfg80211.ko /system/lib/modules/rfkill.ko\n",
+            "/vendor/lib/modules/cfg80211.ko: /system/lib/modules/rfkill.ko\n",
+            "/system/lib/modules/rfkill.ko:\n",
+        ), &["fig.ko", "cfg80211.ko"]);
+        let system = source(tmp.path(), "system", "rfkill.ko: helper.ko\nhelper.ko:\n", &["rfkill.ko", "helper.ko"]);
+        let dirs = [boot.clone(), vendor.clone(), system.clone()];
+        assert_eq!(resolve(&dirs, &["fig".into()]).unwrap(), [
+            system.join("helper.ko"), system.join("rfkill.ko"), vendor.join("cfg80211.ko"), vendor.join("fig.ko"),
+        ]);
+        assert_eq!(resolve(&dirs, &["cfg80211".into()]).unwrap(), [boot.join("cfg80211.ko")]);
+    }
+
+    #[test]
+    fn fallback_finds_nested_files_but_does_not_cross_into_another_kernel_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let boot = source(tmp.path(), "boot", "", &[]);
+        source(&boot, "16K", "helper.ko:", &["helper.ko"]);
+        let vendor = source(tmp.path(), "vendor", "radio.ko: helper.ko", &["radio.ko"]);
+        let system = source(tmp.path(), "system", "kernel/net/helper.ko: leaf.ko", &["leaf.ko"]);
+        fs::create_dir_all(system.join("kernel/net")).unwrap();
+        fs::write(system.join("kernel/net/helper.ko"), []).unwrap();
+        assert_eq!(resolve(&[boot, vendor.clone(), system.clone()], &["radio".into()]).unwrap(), [
+            system.join("leaf.ko"), system.join("kernel/net/helper.ko"), vendor.join("radio.ko"),
+        ]);
+    }
+
+    #[test]
+    fn system_dlkm_layouts_keep_the_configured_source_priority() {
+        let dirs = source_dirs(&["vendor_boot".into(), "system_dlkm".into(), "vendor".into()]).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs: Vec<_> = dirs.iter().map(|d| tmp.path().join(d.strip_prefix("/").unwrap())).collect();
+        let legacy = source(tmp.path(), "system_dlkm/flatten/lib/modules", "radio.ko:", &["radio.ko"]);
+        source(tmp.path(), "vendor/lib/modules", "radio.ko:", &["radio.ko"]);
+        assert_eq!(resolve(&dirs, &["radio".into()]).unwrap(), [legacy.join("radio.ko")]);
+        fs::remove_dir_all(legacy).unwrap();
+        let stock = source(tmp.path(), "system_dlkm/lib/modules", "radio.ko:", &["radio.ko"]);
+        assert_eq!(resolve(&dirs, &["radio".into()]).unwrap(), [stock.join("radio.ko")]);
+    }
+
+    #[test]
+    fn an_unused_source_does_not_need_a_readable_dependency_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let unused = tmp.path().join("unused");
+        fs::create_dir_all(unused.join("modules.dep")).unwrap();
+        let used = source(tmp.path(), "used", "radio.ko:", &["radio.ko"]);
+        assert_eq!(resolve(&[unused, used.clone()], &["radio".into()]).unwrap(), [used.join("radio.ko")]);
     }
 
     #[test]

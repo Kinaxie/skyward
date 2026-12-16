@@ -1071,7 +1071,7 @@ fn load_cover_touch(cfg: &DeviceConfig) -> Result<()> {
     if Path::new("/sys/module/goodix_core").is_dir() {
         return Ok(());
     }
-    let dirs = cfg.modules.sources.iter().map(|s| skyward_modules::source_dir(s)).collect::<Result<Vec<_>>>()?;
+    let dirs = skyward_modules::source_dirs(&cfg.modules.sources)?;
     for path in skyward_modules::load(&dirs, &["goodix_core".to_string()])? {
         skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
     }
@@ -1954,7 +1954,7 @@ impl<'a> Pages<'a> {
         // it is left.
         if let Some(w) = &cfg.wlan {
             self.app.state.wlan = Some(Wlan::default());
-            let modules = cfg.modules.sources.iter().map(|s| skyward_modules::source_dir(s)).collect::<Result<Vec<_>>>()?;
+            let modules = skyward_modules::source_dirs(&cfg.modules.sources)?;
             let libraries = secure::libraries().unwrap_or_else(|e| {
                 let _ = skyward_sys::kmsg(&format!("the vendor interface's libraries are not open: {e:#}"));
                 None
