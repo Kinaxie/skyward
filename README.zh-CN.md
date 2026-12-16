@@ -132,6 +132,8 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 `bixi` 和 `ruyi` 是折叠屏，配置里用 `[display] cover_display = true` 标记了外屏；合盖后页面切到外屏，开盖切回内屏。
 
+小米 18（`venice`，OS4.0.6.0.XEQCNXM）是实验性构建目标。它的原厂 recovery 位于 `vendor_boot`，不是独立的 `recovery` 分区。打包工具可以生成镜像供离线验证。已有反馈称，刷入上一版实验镜像后，Skyward 和 Android 都无法启动，原因尚未查明。该机型不随正式版本发布，下方的安装步骤不适用。
+
 ## 安装 Skyward
 
 Skyward 需要已解锁的 bootloader。从 [Releases](https://github.com/kirklin/skyward/releases) 下载对应机型的 zip，每个文件都标有机型和代号，例如 Xiaomi 17 Ultra (nezha)。使用 `SHA256SUMS` 核对并解压之后，在手机处于 fastboot 模式的时候，把其中的镜像刷入当前运行槽位的 recovery 分区：
@@ -199,6 +201,8 @@ target/release/skyward-pack recovery \
   --mono-license resources/fonts/KirkMono-OFL.txt \
   --out target/skyward-nezha.img
 ```
+
+构建 Venice 实验镜像时，两条命令都使用 `devices/venice.toml`。把原厂分区提取为 `target/stock/venice/vendor_boot.img`，再把它传给 `recovery --stock`，同时加上 `--experimental-vendor-boot`，并把输出改为 `--out target/skyward-venice-experimental-vendor_boot.img`。输出是完整的 `vendor_boot`，不是独立 recovery 镜像。本构建仅供离线验证，不支持 Skyward 自更新或在系统 OTA 后保留 Skyward。OTA 后不要写回旧的整份 `vendor_boot`：那会把平台 ramdisk、设备树和 bootconfig 一并退回旧版。
 
 测试和代码检查在电脑上运行；只在手机上运行的代码按照手机目标检查：
 

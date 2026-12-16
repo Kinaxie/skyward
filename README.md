@@ -159,6 +159,12 @@ not been verified.
 `[display] cover_display = true`; the pages move to the cover when the phone is
 shut and back to the inner panel when it opens.
 
+Xiaomi 18 (`venice`, OS4.0.6.0.XEQCNXM) is an experimental build target. Its
+stock recovery is in `vendor_boot`, not a separate `recovery` partition. The
+packer can build an image for offline testing. A previous experimental image
+was reported to boot neither Skyward nor Android; the cause is unknown. This
+target is not included in releases. The installation steps below do not apply.
+
 ## Installing Skyward
 
 Skyward needs an unlocked bootloader. Download the zip for your phone from
@@ -275,6 +281,15 @@ target/release/skyward-pack recovery \
   --mono-license resources/fonts/KirkMono-OFL.txt \
   --out target/skyward-nezha.img
 ```
+
+For the experimental Venice build, use `devices/venice.toml` in both commands,
+extract the stock partition to `target/stock/venice/vendor_boot.img`, and pass
+that file to `recovery --stock` with `--experimental-vendor-boot` and
+`--out target/skyward-venice-experimental-vendor_boot.img`. Its output is
+a whole `vendor_boot` image, not a standalone recovery. This build is for offline
+validation only. Self-update and retaining Skyward across a system OTA are not
+supported. Do not restore an older whole `vendor_boot` after an OTA: it would
+also restore the old platform ramdisks, device tree and bootconfig.
 
 Tests and lints run on the computer; what runs only on the phone is linted for it:
 

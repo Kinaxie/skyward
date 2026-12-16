@@ -1,16 +1,16 @@
 use anyhow::{anyhow, Context, Result};
 use evdev::raw_stream::RawDevice;
 use evdev::{AbsoluteAxisCode, EventSummary, InputEvent, KeyCode, PropType, SynchronizationCode};
-use skyward_config::{Transform, Write};
+use skyward_config::{Touch as TouchConfig, Transform, Write};
 use skyward_sys::sleep::Wakeful;
 use skyward_ui::app::{Key, Touch};
 use skyward_ui::slots::Slots;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub enum Event {
@@ -239,6 +239,53 @@ fn arm(writes: &[Write], what: &str) -> Result<()> {
     Ok(())
 }
 
+fn schedule_rearm(writes: &[Write]) {
+    if writes.is_empty() {
+        return;
+    }
+    let writes = writes.to_vec();
+    std::thread::spawn(move || {
+        for after in [Duration::from_millis(250), Duration::from_millis(750)] {
+            std::thread::sleep(after);
+            if let Err(e) = arm(&writes, "once more") {
+                eprintln!("touch settings not written again: {e:#}");
+            }
+        }
+    });
+}
+
+// A replacement can inherit a rejected panel's event number before the old fd reports ENODEV.
+#[derive(Default)]
+struct SeenInputs(HashMap<PathBuf, bool>);
+
+impl SeenInputs {
+    fn first_visit(&mut self, path: &Path, matches_panel: bool) -> bool {
+        if self.0.get(path) == Some(&matches_panel) {
+            return false;
+        }
+        self.0.insert(path.to_owned(), matches_panel);
+        true
+    }
+
+    fn forget(&mut self, path: &Path, matches_panel: bool) {
+        if self.0.get(path) == Some(&matches_panel) {
+            self.0.remove(path);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Scan {
+    Discover,
+    Wake,
+}
+
+impl Scan {
+    fn retry_named_attach(self, named: bool) -> bool {
+        named && matches!(self, Self::Discover)
+    }
+}
+
 /// The touchscreen and the hardware buttons. /dev/input is watched, so a
 /// device that shows up later, such as a touch panel whose driver module
 /// loads after the UI starts, is picked up when it appears.
@@ -251,13 +298,8 @@ pub struct Inputs {
     /// The cover panel's touchscreen, on a phone that folds.
     cover: Option<Panel>,
     buttons: Vec<(PathBuf, RawDevice)>,
-    seen: HashSet<PathBuf>,
-    /// What the touchscreen is told each time its panel is taken in.
-    touch_writes: Vec<Write>,
-    /// The device to take as the panel, where the first direct multitouch
-    /// device is not the one that gives the page its coordinates.
-    remapped_device: Option<PathBuf>,
-    transform: Transform,
+    seen: SeenInputs,
+    touch: TouchConfig,
     w: f32,
     h: f32,
     /// The cover screen's own size, for touches landing on it.
@@ -266,7 +308,7 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    pub fn open(w: u32, h: u32, remapped_device: Option<String>, transform: Transform, touch_writes: Vec<Write>) -> Result<Self> {
+    pub fn open(w: u32, h: u32, touch: TouchConfig) -> Result<Self> {
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if fd < 0 {
             return Err(io::Error::last_os_error()).context("create inotify instance");
@@ -286,44 +328,48 @@ impl Inputs {
             panel: None,
             cover: None,
             buttons: Vec::new(),
-            seen: HashSet::new(),
-            touch_writes,
-            remapped_device: remapped_device.map(PathBuf::from),
-            transform,
+            seen: SeenInputs::default(),
+            touch,
             w: w as f32,
             h: h as f32,
             cw: 0.0,
             ch: 0.0,
         };
-        inputs.scan()?;
+        inputs.scan(Scan::Discover)?;
         if inputs.panel.is_none() {
             eprintln!("no touch panel yet; waiting for one to appear under /dev/input");
         }
         Ok(inputs)
     }
 
+    fn take_panel(&mut self, path: PathBuf, dev: RawDevice) -> Result<()> {
+        self.wakeful.add(dev.as_raw_fd())?;
+        self.panel = Some(Panel::new(path, dev, self.touch.transform, self.w, self.h, false)?);
+        arm(&self.touch.writes, "as it came up")?;
+        for w in &self.touch.writes {
+            skyward_sys::kmsg(&format!("wrote {} to {} for the touchscreen", w.value, w.path))?;
+        }
+        Ok(())
+    }
+
     /// Take in the devices under /dev/input not seen before: the first
-    /// direct multitouch device as the panel, and every device with a
+    /// matching direct multitouch device as the panel, and every device with a
     /// power, volume or back key as buttons. A panel taken in is told what
     /// the device description writes to the touchscreen.
-    fn scan(&mut self) -> Result<()> {
+    fn scan(&mut self, reason: Scan) -> Result<()> {
         // A device named in the configuration is taken first, whether or not
         // it says it is a direct multitouch panel: a userspace remapper's
         // virtual device need not.
         if self.panel.is_none()
-            && let Some(path) = self.remapped_device.clone()
+            && let Some(path) = self.touch.remapped_device.as_deref().map(PathBuf::from)
             && path.exists()
         {
             match RawDevice::open(&path) {
                 Ok(dev) => {
                     eprintln!("using the configured touch device {}", path.display());
-                    self.wakeful.add(dev.as_raw_fd())?;
-                    self.panel = Some(Panel::new(path.clone(), dev, self.transform, self.w, self.h, false)?);
-                    self.seen.insert(path);
-                    arm(&self.touch_writes, "as it came up")?;
-                    for w in &self.touch_writes {
-                        skyward_sys::kmsg(&format!("wrote {} to {} for the touchscreen", w.value, w.path))?;
-                    }
+                    let matches_panel = self.touch.matches_panel(dev.name());
+                    self.take_panel(path.clone(), dev)?;
+                    self.seen.first_visit(&path, matches_panel);
                 }
                 Err(e) => {
                     eprintln!("the configured touch device {} did not open: {e}", path.display());
@@ -331,7 +377,8 @@ impl Inputs {
             }
         }
         for (path, dev) in evdev::raw_stream::enumerate() {
-            if !self.seen.insert(path.clone()) {
+            let matches_panel = self.touch.matches_panel(dev.name());
+            if !self.seen.first_visit(&path, matches_panel) {
                 continue;
             }
             let direct = dev.properties().contains(PropType::DIRECT);
@@ -340,12 +387,11 @@ impl Inputs {
                 .is_some_and(|a| a.contains(AbsoluteAxisCode::ABS_MT_POSITION_X) && a.contains(AbsoluteAxisCode::ABS_MT_POSITION_Y));
             let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));
             eprintln!("input {}: {:?} direct={direct} multitouch={mt} keys={keys}", path.display(), dev.name().unwrap_or("?"));
-            if direct && mt && self.panel.is_none() {
-                self.wakeful.add(dev.as_raw_fd())?;
-                self.panel = Some(Panel::new(path, dev, self.transform, self.w, self.h, false)?);
-                arm(&self.touch_writes, "as it came up")?;
-                for w in &self.touch_writes {
-                    skyward_sys::kmsg(&format!("wrote {} to {} for the touchscreen", w.value, w.path))?;
+            if direct && mt && self.panel.is_none() && matches_panel {
+                self.take_panel(path, dev)?;
+                // Goodix can echo a cached setting before its hardware callback is registered.
+                if reason.retry_named_attach(self.touch.name.is_some()) {
+                    schedule_rearm(&self.touch.writes);
                 }
             } else if mt && self.cover.is_none() && self.cw > 0.0 {
                 // The cover screen's digitizer has no DIRECT property; it is
@@ -396,26 +442,23 @@ impl Inputs {
     pub fn cover_size(&mut self, w: u32, h: u32) {
         self.cw = w as f32;
         self.ch = h as f32;
-        if let Err(e) = self.scan() {
+        if let Err(e) = self.scan(Scan::Discover) {
             eprintln!("touch devices not taken: {e:#}");
         }
     }
 
-    /// Drop the panel when the device it was taken in at is gone, and take in
-    /// what is there instead: woken from a phone that slept, a controller can
-    /// come back as a device of another name, and the node the settings are
-    /// written to is then one nobody listens to.
-    fn look_for_panel_again(&mut self) -> Result<()> {
+    /// After sleep the controller can come back at another event path.
+    fn drop_missing_panel(&mut self) -> Result<bool> {
         if let Some(panel) = &self.panel
             && !panel.path.exists()
         {
             let path = panel.path.clone();
             skyward_sys::kmsg(&format!("the touchscreen is no longer at {}, looking for it again", path.display()))?;
-            self.seen.remove(&path);
+            self.seen.forget(&path, self.touch.matches_panel(panel.dev.name()));
             self.panel = None;
-            self.scan()?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Tell the touchscreen what the phone's configuration says it needs again,
@@ -429,21 +472,15 @@ impl Inputs {
     /// written again a few times after the panel comes on, each time reading
     /// what the controller holds and writing again if it let the setting go.
     pub fn rearm(&mut self) -> Result<()> {
-        self.look_for_panel_again()?;
+        if self.drop_missing_panel()? {
+            self.scan(Scan::Wake)?;
+        }
         if self.panel.is_none() {
             return Ok(());
         }
-        arm(&self.touch_writes, "again")?;
+        arm(&self.touch.writes, "again")?;
         skyward_sys::kmsg("told the touchscreen its settings again, woken with the panel")?;
-        let writes = self.touch_writes.clone();
-        std::thread::spawn(move || {
-            for after in [Duration::from_millis(250), Duration::from_millis(750)] {
-                std::thread::sleep(after);
-                if let Err(e) = arm(&writes, "once more") {
-                    eprintln!("touch settings not written again: {e:#}");
-                }
-            }
-        });
+        schedule_rearm(&self.touch.writes);
         Ok(())
     }
 
@@ -455,8 +492,8 @@ impl Inputs {
     /// Everything the devices have queued, as touches and key presses.
     pub fn read(&mut self) -> Result<Vec<Event>> {
         if self.changed()? {
-            self.look_for_panel_again()?;
-            self.scan()?;
+            self.drop_missing_panel()?;
+            self.scan(Scan::Discover)?;
         }
         let mut out = Vec::new();
         if let Some(panel) = &mut self.panel {
@@ -467,7 +504,7 @@ impl Inputs {
                     // The fingers it followed lift with it.
                     let at = monotonic_ms();
                     out.extend(panel.slots.lift_all().into_iter().map(|touch| Event::Touch(touch, at, 0)));
-                    self.seen.remove(&panel.path);
+                    self.seen.forget(&panel.path, self.touch.matches_panel(panel.dev.name()));
                     self.panel = None;
                 }
                 Err(e) => return Err(e).context("read touch events"),
@@ -481,7 +518,7 @@ impl Inputs {
                     // The fingers it followed lift with it.
                     let at = monotonic_ms();
                     out.extend(cover.slots.lift_all().into_iter().map(|touch| Event::Touch(touch, at, 1)));
-                    self.seen.remove(&cover.path);
+                    self.seen.forget(&cover.path, self.touch.matches_panel(cover.dev.name()));
                     self.cover = None;
                 }
                 Err(e) => return Err(e).context("read cover touch events"),
@@ -515,9 +552,33 @@ impl Inputs {
             }
         }
         for i in removed.into_iter().rev() {
-            let (path, _) = self.buttons.remove(i);
-            self.seen.remove(&path);
+            let (path, dev) = self.buttons.remove(i);
+            self.seen.forget(&path, self.touch.matches_panel(dev.name()));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matching_replacement_is_new_even_at_a_rejected_path() {
+        let mut seen = SeenInputs::default();
+        let path = PathBuf::from("/dev/input/event7");
+        assert!(seen.first_visit(&path, false));
+        assert!(!seen.first_visit(&path, false));
+        assert!(seen.first_visit(&path, true));
+        seen.forget(&path, false); // The rejected device's old button fd reports ENODEV.
+        assert!(!seen.first_visit(&path, true));
+    }
+
+    #[test]
+    fn only_a_named_attachment_outside_wake_needs_its_own_retries() {
+        assert!(Scan::Discover.retry_named_attach(true));
+        assert!(!Scan::Discover.retry_named_attach(false));
+        assert!(!Scan::Wake.retry_named_attach(true));
+        assert!(!Scan::Wake.retry_named_attach(false));
     }
 }

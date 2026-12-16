@@ -404,6 +404,8 @@ pub struct Touch {
     /// that remaps the panel's coordinates makes a virtual one.
     #[serde(default)]
     pub remapped_device: Option<String>,
+    /// The exact evdev name to select when scanning direct multitouch devices.
+    pub name: Option<String>,
     /// What is written once the touchscreen's input device has appeared,
     /// each value to its file: the driver makes that device as the last
     /// step of starting the controller.
@@ -439,6 +441,12 @@ pub enum Transform {
 pub struct XiaomiDoubleTap {
     pub path: String,
     pub touch_id: i8,
+}
+
+impl Touch {
+    pub fn matches_panel(&self, reported: Option<&str>) -> bool {
+        self.name.as_deref().is_none_or(|wanted| reported == Some(wanted))
+    }
 }
 
 /// Partitions as the phone itself mounts them.
@@ -1029,6 +1037,16 @@ mod tests {
     }
 
     #[test]
+    fn venice_builds_on_the_vendor_boot_of_its_full_ota() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/venice.toml")).unwrap();
+        assert_eq!(cfg.device.codename, "venice");
+        assert_eq!((cfg.display.width, cfg.display.height, cfg.display.density), (1120, 2436, 480));
+        let stock = cfg.stock.unwrap();
+        assert_eq!(stock.version, "OS4.0.6.0.XEQCNXM");
+        assert_eq!(stock.partition, StockPartition::VendorBoot);
+    }
+
+    #[test]
     fn a_stock_build_names_one_partition_to_pack() {
         let legacy = "[device]\ncodename = \"x\"\n[stock]\nversion = \"OS4\"\npackage = \"https://example.com/OS4.zip\"\nrecovery = \"d1f8d9c8474bb6c7bd0a07a8e8bdb206d556b16db1bd4937621b13488738af7e\"\n";
         let stock = |text: &str| DeviceConfig::parse(text).unwrap().stock.unwrap();
@@ -1126,6 +1144,19 @@ mod tests {
         assert_eq!(wlan.service, "android.hardware.wifi.supplicant.ISupplicant/default");
         assert_eq!(wlan.probe, "http://connect.rom.miui.com/generate_204");
         assert_eq!(cfg.update.expect("its update server is known").server, "https://update.miui.com/updates/miotaV3.php");
+    }
+
+    #[test]
+    fn venice_hands_the_fig_driver_its_settings_and_persist_address() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/venice.toml")).unwrap();
+        let wlan = cfg.wlan.unwrap();
+        assert_eq!(wlan.modules, ["qca_cld3_fig_v2"]);
+        assert!(!cfg.partitions.mounted.iter().any(|p| p == "persist"), "an optional WLAN address must not block touch startup");
+        let firmware: Vec<_> = wlan.firmware.iter().map(|f| (f.name.as_str(), f.partition.as_deref(), f.path.as_str(), f.optional)).collect();
+        assert_eq!(firmware, [
+            ("wlan/qca_cld/fig_v2/WCNSS_qcom_cfg.ini", None, "/vendor/etc/wifi/fig_v2/WCNSS_qcom_cfg.ini", false),
+            ("wlan/qca_cld/fig_v2/wlan_mac.bin", Some("persist"), "wlan/wlan_mac.bin", true),
+        ]);
     }
 
     #[test]
