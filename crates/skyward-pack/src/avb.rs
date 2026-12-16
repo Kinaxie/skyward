@@ -1,10 +1,8 @@
 //! The footer a recovery image ends in for the bootloader to verify it by:
 //! an unsigned vbmeta image holding the image's digest, laid out over the
 //! whole partition as avbtool's `add_hash_footer --algorithm NONE` lays it.
-//! An unlocked bootloader boots such an image whatever its digest; it gives
-//! up on the whole slot when the footer at the partition's end points at
-//! anything but a vbmeta image, as a stock footer left behind an image
-//! written over the start of the partition does.
+//! This local descriptor does not change any digest in the phone's separate,
+//! signed vbmeta partition.
 
 use anyhow::{ensure, Result};
 use sha2::{Digest, Sha256};
@@ -103,21 +101,40 @@ fn vbmeta(descriptors: &[u8], rollback_index: u64) -> Vec<u8> {
     v
 }
 
-/// The rollback index of the unsigned vbmeta image at `vbmeta_offset` in a
-/// stock recovery image, which the built recovery carries on: the
-/// bootloader refuses an image whose index is below the one stored on the
-/// phone, whatever the lock state.
-pub fn stock_rollback_index(stock: &[u8]) -> Option<u64> {
-    let footer = stock.len().checked_sub(FOOTER_LEN)?;
-    if stock.get(footer..footer + 4)? != b"AVBf" {
+#[derive(Debug, PartialEq, Eq)]
+pub struct StockMetadata {
+    pub original_image_size: usize,
+    pub rollback_index: u64,
+}
+
+pub fn stock_metadata(stock: &[u8]) -> Option<StockMetadata> {
+    let footer_offset = stock.len().checked_sub(FOOTER_LEN)?;
+    let footer = &stock[footer_offset..];
+    if !footer.starts_with(b"AVBf") {
         return None;
     }
-    let offset = u64::from_be_bytes(stock[footer + 20..footer + 28].try_into().ok()?) as usize;
-    let header = stock.get(offset..offset + HEADER_LEN)?;
-    if header.get(..4)? != b"AVB0" {
+    let original_image_size = usize::try_from(be_u64(footer, 12)?).ok()?;
+    let vbmeta_offset = usize::try_from(be_u64(footer, 20)?).ok()?;
+    let vbmeta_size = usize::try_from(be_u64(footer, 28)?).ok()?;
+    if original_image_size > vbmeta_offset {
         return None;
     }
-    Some(u64::from_be_bytes(header[112..120].try_into().ok()?))
+    let vbmeta = stock[..footer_offset].get(vbmeta_offset..vbmeta_offset.checked_add(vbmeta_size)?)?;
+    let header = vbmeta.get(..HEADER_LEN)?;
+    if !header.starts_with(b"AVB0") {
+        return None;
+    }
+    let auth_size = usize::try_from(be_u64(header, 12)?).ok()?;
+    let aux_size = usize::try_from(be_u64(header, 20)?).ok()?;
+    if HEADER_LEN.checked_add(auth_size)?.checked_add(aux_size)? > vbmeta_size {
+        return None;
+    }
+    let rollback_index = be_u64(header, 112)?;
+    Some(StockMetadata { original_image_size, rollback_index })
+}
+
+fn be_u64(bytes: &[u8], offset: usize) -> Option<u64> {
+    Some(u64::from_be_bytes(bytes.get(offset..offset + 8)?.try_into().ok()?))
 }
 
 #[cfg(test)]
@@ -153,16 +170,35 @@ mod tests {
     }
 
     #[test]
+    fn malformed_footer_ranges_are_refused() {
+        let stock = avbtool(4096);
+        let footer = stock.len() - FOOTER_LEN;
+        for (field, value) in [(12, 4097u64), (20, u64::MAX), (28, 255), (28, 256), (28, stock.len() as u64)] {
+            let mut invalid = stock.to_vec();
+            invalid[footer + field..footer + field + 8].copy_from_slice(&value.to_be_bytes());
+            assert_eq!(stock_metadata(&invalid), None, "footer field {field} = {value}");
+        }
+    }
+
+    #[test]
+    fn a_vbmeta_extent_can_include_trailing_padding() {
+        let mut stock = avbtool(4096).to_vec();
+        let field = stock.len() - FOOTER_LEN + 28;
+        stock[field..field + 8].copy_from_slice(&4096u64.to_be_bytes());
+        assert_eq!(stock_metadata(&stock), Some(StockMetadata { original_image_size: 4096, rollback_index: 0 }));
+    }
+
+    #[test]
     fn the_rollback_index_is_carried_from_the_stock_image() {
         for len in [4096, 1000] {
             let stock = avbtool(len);
-            assert_eq!(stock_rollback_index(stock), Some(0), "an avbtool image");
+            assert_eq!(stock_metadata(stock), Some(StockMetadata { original_image_size: len, rollback_index: 0 }));
         }
         let mut raised = avbtool(4096).to_vec();
         let footer = raised.len() - FOOTER_LEN;
         let offset = u64::from_be_bytes(raised[footer + 20..footer + 28].try_into().unwrap()) as usize;
         raised[offset + 112..offset + 120].copy_from_slice(&1u64.to_be_bytes());
-        assert_eq!(stock_rollback_index(&raised), Some(1), "a stock image set at 1");
-        assert_eq!(stock_rollback_index(&[0; 512]), None, "not an image with a footer");
+        assert_eq!(stock_metadata(&raised).unwrap().rollback_index, 1, "a stock image set at 1");
+        assert_eq!(stock_metadata(&[0; 512]), None, "not an image with a footer");
     }
 }

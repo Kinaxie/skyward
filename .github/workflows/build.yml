@@ -1,9 +1,9 @@
 name: Build
 
 # Every push is linted and tested, and the recovery is built for every
-# device in devices/, each image zipped. A tag starting with v publishes
-# those zips as a release, each shown as the phone it is for. Run by hand,
-# it can build for one device alone.
+# device in devices/, each image zipped. Pushing a version tag builds and
+# publishes only the non-experimental images. A manual run can build for
+# one device alone and does not publish a release.
 on:
   push:
     branches: ["**"]
@@ -97,25 +97,27 @@ jobs:
         env:
           DEVICE: ${{ inputs.device }}
         run: |
-          if [ -n "$DEVICE" ]; then
-            test -f "devices/$DEVICE.toml"
-            if ! grep -q '^package = ' "devices/$DEVICE.toml"; then
-              echo "::error::devices/$DEVICE.toml names no stock package, so CI cannot build it"
-              exit 1
-            fi
-            echo "devices=$(jq -nc --arg device "$DEVICE" '[$device]')" >> "$GITHUB_OUTPUT"
-          else
-            devices=""
-            for f in devices/*.toml; do
-              device=$(basename -s .toml "$f")
-              if grep -q '^package = ' "$f"; then
-                devices="$devices$device\n"
-              else
-                echo "::notice::skipping $device: its configuration names no stock package"
-              fi
-            done
-            echo "devices=$(printf '%b' "$devices" | sed '/^$/d' | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
-          fi
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, pathlib, sys, tomllib
+
+          selected = os.environ['DEVICE']
+          release = os.environ['GITHUB_EVENT_NAME'] == 'push' and os.environ['GITHUB_REF_TYPE'] == 'tag'
+          devices = []
+          for path in sorted(pathlib.Path('devices').glob('*.toml')):
+              if not release and selected and path.stem != selected:
+                  continue
+              stock = tomllib.loads(path.read_text())['stock']
+              if not stock.get('package'):
+                  if selected:
+                      raise SystemExit(f'{path} names no stock package')
+                  print(f'::notice::skipping {path.stem}: no stock package', file=sys.stderr)
+                  continue
+              if not release or stock.get('partition', 'recovery') == 'recovery':
+                  devices.append(path.stem)
+          if not devices:
+              raise SystemExit('No matching devices to build')
+          print('devices=' + json.dumps(devices))
+          PY
 
   recovery:
     name: Recovery for ${{ matrix.device }}
@@ -136,33 +138,43 @@ jobs:
       - name: Read the stock build the recovery is made on
         id: stock
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
-      - name: Restore the stock recovery
+      - name: Restore the stock partition
         id: cache
         uses: actions/cache@v6
         with:
-          path: stock/recovery.img
-          key: stock-recovery-${{ steps.stock.outputs.recovery }}
-      # Only what the recovery partition takes is read of the package,
+          path: stock/${{ steps.stock.outputs.partition }}.img
+          key: stock-${{ steps.stock.outputs.partition }}-${{ steps.stock.outputs.sha256 }}
+      # Only what the selected partition takes is read of the package,
       # which is several gigabytes in all.
-      - name: Take the recovery partition out of the stock package
+      - name: Take the partition out of the stock package
         if: steps.cache.outputs.cache-hit != 'true'
-        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/recovery.img
-      - name: Check the stock recovery
         env:
-          RECOVERY: ${{ steps.stock.outputs.recovery }}
-        run: echo "$RECOVERY  stock/recovery.img" | sha256sum --check
+          DEVICE: ${{ matrix.device }}
+          PARTITION: ${{ steps.stock.outputs.partition }}
+        run: tools/skyward-pack stock --config "devices/$DEVICE.toml" --out "stock/$PARTITION.img"
+      - name: Check the stock partition
+        env:
+          PARTITION: ${{ steps.stock.outputs.partition }}
+          SHA256: ${{ steps.stock.outputs.sha256 }}
+        run: echo "$SHA256  stock/$PARTITION.img" | sha256sum --check
       - name: Pack the recovery
         id: pack
         env:
           DEVICE: ${{ matrix.device }}
           STOCK: ${{ steps.stock.outputs.version }}
+          PARTITION: ${{ steps.stock.outputs.partition }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
           name="skyward-$version-$DEVICE-$STOCK"
+          options=()
+          if [ "$PARTITION" = vendor_boot ]; then
+            name="$name-experimental-vendor_boot"
+            options+=(--experimental-vendor-boot)
+          fi
           mkdir out
-          tools/skyward-pack recovery --stock stock/recovery.img --binary tools/skyward --system-init tools/system-init \
+          tools/skyward-pack recovery --stock "stock/$PARTITION.img" --binary tools/skyward --system-init tools/system-init \
             --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
-            --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
+            --mono-license resources/fonts/KirkMono-OFL.txt "${options[@]}" --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
       # The image is the whole partition, flashed as it is, and most of it
       # is the room the recovery leaves empty; it is handed out zipped.
@@ -181,8 +193,8 @@ jobs:
 
   release:
     name: Publish the release
-    if: github.ref_type == 'tag'
-    needs: [tag, check, recovery]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [tag, check, devices, recovery]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -207,12 +219,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          DEVICES: ${{ needs.devices.outputs.devices }}
         run: |
           zips=()
-          for config in devices/*.toml; do
-            device=$(basename "$config" .toml)
+          while IFS= read -r device; do
+            config="devices/$device.toml"
             model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config")
             zip=$(ls images/skyward-"$GITHUB_REF_NAME"-"$device"-*.zip)
             zips+=("$zip#$model ($device)")
-          done
+          done < <(jq -r '.[]' <<< "$DEVICES")
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "${zips[@]}" images/SHA256SUMS

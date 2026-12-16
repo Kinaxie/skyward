@@ -95,20 +95,37 @@ pub struct DeviceConfig {
     pub stock: Option<Stock>,
 }
 
-/// The stock build a recovery is made on: the phone maker's full update
-/// package of it, whose recovery partition the recovery is built on top
-/// of, and that partition as it should come out of the package.
+/// The stock build a recovery is made on, and the partition containing
+/// its ramdisk as it should come out of the full update package.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Stock {
     /// The build's version, such as OS4.0.4.0.XPACNXM.
     pub version: String,
-    /// Where the package is downloaded from, over HTTPS; none where the
-    /// configuration is kept without one, and the image is built on a stock
-    /// recovery taken out by hand.
+    /// Where the full update package is downloaded from, if the stock image is not supplied by hand.
     #[serde(default)]
     pub package: Option<String>,
-    /// The recovery partition's SHA-256, in lowercase hex.
-    pub recovery: String,
+    #[serde(default)]
+    pub partition: StockPartition,
+    /// The whole partition's SHA-256, in lowercase hex.
+    #[serde(alias = "recovery")]
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StockPartition {
+    #[default]
+    Recovery,
+    VendorBoot,
+}
+
+impl StockPartition {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Recovery => "recovery",
+            Self::VendorBoot => "vendor_boot",
+        }
+    }
 }
 
 /// What brings the phone's WLAN up inside a recovery, which loads none of
@@ -703,9 +720,10 @@ impl DeviceConfig {
                 );
             }
             ensure!(
-                stock.recovery.len() == 64 && stock.recovery.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-                "[stock] recovery: {} is not a SHA-256 in lowercase hex",
-                stock.recovery
+                stock.sha256.len() == 64 && stock.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "[stock] {} digest: {} is not a SHA-256 in lowercase hex",
+                stock.partition.name(),
+                stock.sha256
             );
         }
         if let Some(wlan) = &cfg.wlan {
@@ -1008,6 +1026,20 @@ mod tests {
         let other = ok.replace("version = \"OS1.0.1.0", "version = \"OS1.0.2.0");
         assert!(DeviceConfig::parse(&format!("{other}recovery = \"{hash}\"\n")).is_err(), "the package of another build");
         assert_eq!(DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap().stock, None);
+    }
+
+    #[test]
+    fn a_stock_build_names_one_partition_to_pack() {
+        let legacy = "[device]\ncodename = \"x\"\n[stock]\nversion = \"OS4\"\npackage = \"https://example.com/OS4.zip\"\nrecovery = \"d1f8d9c8474bb6c7bd0a07a8e8bdb206d556b16db1bd4937621b13488738af7e\"\n";
+        let stock = |text: &str| DeviceConfig::parse(text).unwrap().stock.unwrap();
+        assert_eq!(stock(legacy).partition, StockPartition::Recovery);
+        let manual = legacy.replace("package = \"https://example.com/OS4.zip\"\n", "");
+        assert_eq!(stock(&manual).package, None);
+        assert_eq!(stock(&manual).sha256, stock(legacy).sha256);
+        let vendor = legacy.replace("recovery =", "partition = \"vendor_boot\"\nsha256 =");
+        assert_eq!(stock(&vendor).partition, StockPartition::VendorBoot);
+        assert_eq!(stock(legacy).sha256, stock(&vendor).sha256);
+        assert!(DeviceConfig::parse(&vendor.replace("vendor_boot", "boot")).is_err());
     }
 
     #[test]
