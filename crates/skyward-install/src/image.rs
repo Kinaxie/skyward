@@ -345,33 +345,58 @@ fn ramdisk(packed: impl Read) -> Result<Ramdisk> {
 
 /// Whether a packed ramdisk has an entry whose name `wanted` picks.
 fn holds(packed: impl Read, wanted: impl Fn(&str) -> bool) -> Result<bool> {
-    Ok(find(packed, wanted, |_| Ok(()))?.is_some())
+    Ok(find(packed, UnknownPacking::Reject, wanted, |_| Ok(()))?.is_some())
+}
+
+enum UnknownPacking {
+    Reject,
+    Ignore,
 }
 
 /// What `take` makes of the first entry of a packed ramdisk whose name
 /// `wanted` picks, read from its start; none when no entry's name is
 /// picked.
-fn find<T>(packed: impl Read, wanted: impl Fn(&str) -> bool, take: impl FnOnce(&mut dyn Read) -> Result<T>) -> Result<Option<T>> {
-    let mut packed = BufReader::new(packed);
-    let start = packed.fill_buf().context("read the ramdisk's first bytes")?;
-    let mut rest: Box<dyn Read + '_> = if start.starts_with(LZ4_LEGACY) || start.starts_with(LZ4_FRAME) {
+fn find<T>(mut packed: impl Read, unknown: UnknownPacking, wanted: impl Fn(&str) -> bool, take: impl FnOnce(&mut dyn Read) -> Result<T>) -> Result<Option<T>> {
+    // NEWC is the longest magic; even those first bytes can span sparse runs.
+    let mut start = Vec::with_capacity(NEWC.len());
+    packed.by_ref().take(NEWC.len() as u64).read_to_end(&mut start).context("read the ramdisk's first bytes")?;
+    let packed = BufReader::new(start.as_slice().chain(packed));
+    let decoded: Box<dyn Read + '_> = if start.starts_with(LZ4_LEGACY) || start.starts_with(LZ4_FRAME) {
         Box::new(lz4_flex::frame::FrameDecoder::new(packed))
     } else if start.starts_with(GZIP) {
         Box::new(flate2::bufread::MultiGzDecoder::new(packed))
     } else if start.starts_with(NEWC) {
         Box::new(packed)
     } else {
-        bail!("a ramdisk packed in an unknown way, starting {:02x?}", &start[..start.len().min(4)]);
+        match unknown {
+            UnknownPacking::Ignore => return Ok(None),
+            UnknownPacking::Reject => bail!("a ramdisk packed in an unknown way, starting {:02x?}", &start[..start.len().min(4)]),
+        }
     };
+    let mut rest = BufReader::new(decoded);
+    // An initramfs can contain several newc archives separated by zero padding.
     loop {
-        let mut entry = cpio::NewcReader::new(rest).context("read a ramdisk entry")?;
-        if entry.entry().is_trailer() {
+        let buf = rest.fill_buf().context("read the next ramdisk entry")?;
+        if buf.is_empty() {
             return Ok(None);
         }
-        if wanted(entry.entry().name().trim_start_matches("./")) {
-            return take(&mut entry).map(Some);
+        let padding = buf.iter().take_while(|&&b| b == 0).count();
+        if padding != 0 {
+            rest.consume(padding);
+            continue;
         }
-        rest = entry.finish().context("read past a ramdisk entry")?;
+        let mut entry = cpio::NewcReader::new(&mut rest).context("read a ramdisk entry")?;
+        let size = u64::from(entry.entry().file_size());
+        if !entry.entry().is_trailer() && wanted(entry.entry().name().trim_start_matches("./")) {
+            let mut body = (&mut entry).take(size);
+            let value = take(&mut body)?;
+            io::copy(&mut body, &mut io::sink())?;
+            ensure!(body.limit() == 0, "truncated ramdisk entry");
+            entry.finish()?;
+            return Ok(Some(value));
+        }
+        ensure!(io::copy(&mut entry, &mut io::sink())? == size, "truncated ramdisk entry");
+        entry.finish().context("read past a ramdisk entry")?;
     }
 }
 
@@ -385,12 +410,13 @@ pub fn is_skyward<R: Read + Seek>(file: &mut R) -> Result<bool> {
 /// The device configuration a Skyward recovery carries in its ramdisk;
 /// none when `file` is no Skyward recovery.
 pub fn device_config<R: Read + Seek>(file: &mut R) -> Result<Option<Vec<u8>>> {
-    let read = |entry: &mut dyn Read| {
-        let mut config = Vec::new();
-        entry.read_to_end(&mut config).context("read the device configuration")?;
-        Ok(config)
-    };
-    in_ramdisk(file, |name| name == skyward_config::ramdisk::CONFIG, read).context("read the ramdisk")
+    in_ramdisk(file, |name| name == skyward_config::ramdisk::CONFIG, read_config).context("read the ramdisk")
+}
+
+fn read_config(entry: &mut dyn Read) -> Result<Vec<u8>> {
+    let mut config = Vec::new();
+    entry.read_to_end(&mut config).context("read the device configuration")?;
+    Ok(config)
 }
 
 /// Whether the boot image's ramdisk has an entry whose name `wanted`
@@ -413,12 +439,54 @@ fn in_ramdisk<R: Read + Seek, T>(file: &mut R, wanted: impl Fn(&str) -> bool, ta
         return Ok(None);
     }
     file.seek(SeekFrom::Start(header.ramdisk_position() as u64)).context("seek to the ramdisk")?;
-    let mut ramdisk = BufReader::new(file.take(u64::from(header.ramdisk_size())));
-    let start = ramdisk.fill_buf().context("read the ramdisk's first bytes")?;
-    if ![LZ4_LEGACY, LZ4_FRAME, GZIP, NEWC].iter().any(|magic| start.starts_with(magic)) {
+    find(file.take(u64::from(header.ramdisk_size())), UnknownPacking::Ignore, wanted, take)
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn packed_config(packed: impl Read) -> Result<Option<Vec<u8>>> {
+    find(packed, UnknownPacking::Ignore, |name| name == skyward_config::ramdisk::CONFIG, read_config)
+}
+
+/// The manual installer also accepts whole vendor_boot images. The release updater only accepts standalone recovery.
+#[cfg(any(test, target_os = "android"))]
+pub(crate) fn manual_codename<R: Read + Seek>(file: &mut R, kind: ImageKind) -> Result<Option<String>> {
+    if matches!(kind, ImageKind::Boot { .. }) {
+        return crate::upgrade::made_for(file);
+    }
+    if kind != ImageKind::VendorBoot {
         return Ok(None);
     }
-    find(ramdisk, wanted, take)
+    let mut head = Vec::new();
+    file.take(4096).read_to_end(&mut head)?;
+    let header = VendorHeader::read(&mut Cursor::new(head)).context("read the vendor boot header")?;
+    let Some(table) = &header.v4 else { return Ok(None) };
+    let page = u64::from(header.page_size);
+    ensure!(page.is_power_of_two(), "invalid vendor boot page size");
+    let stride = u64::from(table.vendor_ramdisk_table_entry_size);
+    let count = u64::from(table.vendor_ramdisk_table_entry_num);
+    ensure!((count == 0 || stride >= 108) && count * stride == u64::from(table.vendor_ramdisk_table_size), "invalid vendor ramdisk table");
+    let start = header.ramdisk_table_position() as u64;
+    let end = start + (count * stride).next_multiple_of(page) + u64::from(table.bootconfig_size).next_multiple_of(page);
+    ensure!(end <= file.seek(SeekFrom::End(0))?, "truncated vendor boot image");
+    let mut named = None;
+    for i in 0..count {
+        file.seek(SeekFrom::Start(start + i * stride))?;
+        let mut entry = [0; 12];
+        file.read_exact(&mut entry)?;
+        if u32::from_le_bytes(entry[8..12].try_into().unwrap()) != 2 {
+            continue;
+        }
+        let len = u64::from(u32::from_le_bytes(entry[..4].try_into().unwrap()));
+        let offset = u64::from(u32::from_le_bytes(entry[4..8].try_into().unwrap()));
+        ensure!(offset + len <= u64::from(header.vendor_ramdisk_size), "recovery fragment outside vendor ramdisk");
+        file.seek(SeekFrom::Start(header.ramdisk_position() as u64 + offset))?;
+        if let Some(config) = packed_config(file.take(len))? {
+            let device = skyward_config::codename(std::str::from_utf8(&config)?)?;
+            ensure!(named.as_ref().is_none_or(|first| first == &device), "conflicting Skyward device names in vendor boot");
+            named = Some(device);
+        }
+    }
+    Ok(named)
 }
 
 /// The partition `name` of `slot` among the links in `dir`.
@@ -820,6 +888,84 @@ mod tests {
         assert_eq!(config, b"[device]\ncodename = \"ishtar\"\n");
         assert!(is_skyward(&mut Cursor::new(skyward_for("ishtar"))).unwrap());
         assert_eq!(device_config(&mut Cursor::new(recovery(false))).unwrap(), None);
+    }
+
+    #[test]
+    fn packed_config_recognizes_gzip_across_short_reads() {
+        let packed = gzip(&archive(&["skyward/device.toml"]));
+        let (first, rest) = packed.split_at(1);
+        assert_eq!(packed_config(first.chain(rest)).unwrap(), Some(Vec::new()));
+    }
+
+    #[test]
+    fn packed_config_propagates_a_prefix_read_error() {
+        let layout = Layout::whole(1);
+        let mut empty = Cursor::new(&[][..]);
+        let stream = (&GZIP[..1]).chain(Expanded::new(&mut empty, &layout));
+        let err = packed_config(stream).unwrap_err();
+        assert_eq!(err.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn packed_config_reads_concatenated_newc_without_a_final_trailer() {
+        let mut first = archive(&["init"]);
+        first.resize(first.len().next_multiple_of(512), 0);
+        let entry = cpio::NewcBuilder::new("skyward/device.toml").write(first.clone(), 0);
+        assert_eq!(packed_config(gzip(&entry.finish().unwrap()).as_slice()).unwrap(), Some(Vec::new()));
+
+        let mut entry = cpio::NewcBuilder::new("prop.default").write(first, 4);
+        entry.write_all(b"test").unwrap();
+        let mut stock = entry.finish().unwrap();
+        assert_eq!(packed_config(stock.as_slice()).unwrap(), None);
+        stock.pop();
+        assert!(packed_config(stock.as_slice()).is_err());
+    }
+
+    fn vendor_fragment(kind: u32, packed: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 4096];
+        bytes[..8].copy_from_slice(VENDOR_BOOT_MAGIC);
+        for (at, word) in [(8, 4), (12, 4096), (24, packed.len() as u32), (2096, 2128), (2112, 108), (2116, 1), (2120, 108)] {
+            bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes.extend_from_slice(packed);
+        bytes.resize(bytes.len().next_multiple_of(4096), 0);
+        let table = bytes.len();
+        bytes.resize(table + 4096, 0);
+        bytes[table..table + 4].copy_from_slice(&(packed.len() as u32).to_le_bytes());
+        bytes[table + 8..table + 12].copy_from_slice(&kind.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn manual_install_checks_declared_vendor_boot_sections_before_returning_stock() {
+        let check = |bytes: &[u8]| manual_codename(&mut Cursor::new(bytes), ImageKind::VendorBoot);
+        let mut vendor = vendor_fragment(1, b"stock");
+        vendor[2124..2128].copy_from_slice(&4u32.to_le_bytes());
+        assert!(check(&vendor).is_err());
+        vendor.resize(vendor.len() + 4096, 0);
+        assert_eq!(check(&vendor).unwrap(), None);
+
+        let mut empty = vendor_fragment(0, &[]);
+        empty[2116..2120].copy_from_slice(&0u32.to_le_bytes());
+        assert!(check(&empty).is_err());
+        empty[2112..2116].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(check(&empty).unwrap(), None);
+    }
+
+    #[test]
+    fn manual_install_checks_vendor_recovery_but_does_not_offer_it_as_a_standalone_upgrade() {
+        let boot = skyward_for("venice");
+        let size = u32::from_le_bytes(boot[12..16].try_into().unwrap()) as usize;
+        let packed = &boot[4096..4096 + size];
+        let check = |bytes: Vec<u8>| manual_codename(&mut Cursor::new(bytes), ImageKind::VendorBoot);
+        let vendor = vendor_fragment(2, packed);
+        assert_eq!(check(vendor.clone()).unwrap().as_deref(), Some("venice"));
+        assert!(crate::upgrade::check(&vendor, "venice").is_err());
+        assert_eq!(check(vendor_fragment(1, packed)).unwrap(), None);
+        assert_eq!(check(vendor_fragment(2, &lz4_legacy(&archive(&["system/bin/recovery"])))).unwrap(), None);
+        let mut short = vendor;
+        short.truncate(8192 + 8);
+        assert!(check(short).is_err());
     }
 
     #[test]

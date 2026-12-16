@@ -810,11 +810,10 @@ fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Res
     if let Some(refusal) = short_of_charge(ctx.origin)? {
         return Ok(Done::Decided(Outcome::Refused(refusal)));
     }
-    if matches!(image.kind, ImageKind::Boot { .. }) {
+    if matches!(image.kind, ImageKind::Boot { .. } | ImageKind::VendorBoot) {
         let mut package = BufReader::with_capacity(1 << 20, File::open(fuse::PACKAGE).context("open the package")?);
-        let own = own_codename()?;
-        if let Some(named) = crate::upgrade::made_for(&mut image::Expanded::new(&mut package, &image.layout))?
-            && named != own
+        if let Some(named) = image::manual_codename(&mut image::Expanded::new(&mut package, &image.layout), image.kind)?
+            && named != own_codename()?
         {
             return Ok(Done::Decided(Outcome::Refused(Refusal::OtherSkyward(named))));
         }
