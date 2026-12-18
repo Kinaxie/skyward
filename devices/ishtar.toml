@@ -125,12 +125,12 @@ probe = "http://connect.rom.miui.com/generate_204"
 server = "https://update.miui.com/updates/miotaV3.php"
 
 # The stock build the recovery is made on: the Chinese system's
-# OS3.0.308.0, whose full update package on the phone maker's own download
+# OS4.0.2.0, whose full update package on the phone maker's own download
 # server holds the recovery partition the recovery is built on top of.
 [stock]
-version = "OS3.0.308.0.WMACNXM"
-package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS3.0.308.0.WMACNXM/ishtar-ota_full-OS3.0.308.0.WMACNXM-user-16.0-e3d01be14a.zip"
-recovery = "ed63e2d3cbb1b06a15579f5384c87e7d80505e44140b3a767f5034d532a3568a"
+version = "OS4.0.2.0.XMACNXM"
+package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS4.0.2.0.XMACNXM/ishtar-ota_full-OS4.0.2.0.XMACNXM-user-17.0-cc3b903381.zip"
+recovery = "e8520b0ab02923aa2b6cca43128cec7ca625cab32bfa33e83948dea8c0dc3817"
 
 # qcom-hv-haptics. Waveform 0 is the click: 8 pattern samples at 6667 µs
 # each (its debugfs entry, haptics/effect0). Qualcomm's vibrator HAL plays
