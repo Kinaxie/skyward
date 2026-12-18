@@ -137,12 +137,12 @@ probe = "http://connect.rom.miui.com/generate_204"
 server = "https://update.miui.com/updates/miotaV3.php"
 
 # The stock build the recovery is made on: the Chinese system's
-# OS3.0.312.0, whose full update package on the phone maker's own download
+# OS4.0.2.0, whose full update package on the phone maker's own download
 # server holds the recovery partition the recovery is built on top of.
 [stock]
-version = "OS3.0.312.0.WMBCNXM"
-package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS3.0.312.0.WMBCNXM/nuwa-ota_full-OS3.0.312.0.WMBCNXM-user-16.0-a884231e4f.zip"
-recovery = "04431f150316d32fc5fd38ac8caf7e48ee271fa47cd23a28ad7e067e5fcde273"
+version = "OS4.0.2.0.XMBCNXM"
+package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS4.0.2.0.XMBCNXM/nuwa-ota_full-OS4.0.2.0.XMBCNXM-user-17.0-181df98945.zip"
+recovery = "f60cdd177b1b3092edbfa4d2c1e212b0ba3ba884326df76e8b9fd4223605b8fd"
 
 # qcom-hv-haptics, as on the 13 Ultra, whose driver plays the click it
 # keeps as waveform 0 and says the motor's resonant frequency in
