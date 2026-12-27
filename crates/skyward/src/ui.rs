@@ -40,7 +40,7 @@ use skyward_sys::uevent;
 use skyward_systems::Who;
 use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
-    FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keep, KernelSuEnd, Keys, LeftOut, LeftOutWhy,
+    FileRow, FileTask, FolderRefused, FsAction, FsRow, HapticScene, Have, Held, ItemEnd, ItemState, JobEnd, Keep, KernelSuEnd, Keys, LeftOut, LeftOutWhy,
     Log, LogSources, Missing, MountFailure, NotUnlocked, Part, PartKind, PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd,
     SkywardStage, Target, Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
 };
@@ -1391,6 +1391,7 @@ struct Pages<'a> {
     /// The frame last drawn.
     screen: Canvas,
     inputs: Inputs,
+    touch_resume: Option<Instant>,
     started: Instant,
     /// Whether the wait for a touch panel to come up is over.
     touch_known: bool,
@@ -1629,6 +1630,9 @@ impl<'a> Pages<'a> {
             | Work::SystemStopped => start,
         };
         let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
+        if cfg.haptics.as_ref().is_some_and(|haptics| haptics.cirrus.is_some()) {
+            app.enable_detailed_haptics();
+        }
         app.set_screen_corners(cfg.display.corner_radius as f32);
         // The settings kept from the starts before, read before the port came
         // up, are back before the first frame, and before file transfer
@@ -1759,6 +1763,7 @@ impl<'a> Pages<'a> {
             surface,
             screen,
             inputs,
+            touch_resume: None,
             started,
             touch_known: false,
             control,
@@ -2215,34 +2220,18 @@ impl<'a> Pages<'a> {
         Ok(())
     }
 
-    /// One click of the motor, as strong as the settings say.
-    fn click(&mut self) -> Result<()> {
-        if let Some(h) = &mut self.haptics
-            && let Err(e) = h.click(self.app.state.vibration)
-        {
-            self.motor_said("click", e)?;
+    fn motor_effect(&mut self, scene: HapticScene) {
+        let Some(h) = &mut self.haptics else { return };
+        if let Err(e) = h.play(scene, self.app.state.vibration) {
+            if self.cfg.haptics.as_ref().is_some_and(|h| h.cirrus.is_some()) {
+                self.haptics = None;
+                let _ = skyward_sys::kmsg(&format!("the vibration motor stopped: {e:#}"));
+            } else if !self.motor_refused {
+                // A legacy driver can turn down a single effect and take the next one.
+                self.motor_refused = true;
+                let _ = skyward_sys::kmsg(&format!("the motor took no {scene:?}, and is left trying: {e:#}"));
+            }
         }
-        Ok(())
-    }
-
-    /// The motor's ticks of the screen going off.
-    fn ticks(&mut self) -> Result<()> {
-        if let Some(h) = &mut self.haptics
-            && let Err(e) = h.ticks()
-        {
-            self.motor_said("ticks", e)?;
-        }
-        Ok(())
-    }
-
-    /// Say once that the motor took nothing, and keep trying: a click the
-    /// driver turns down costs its own tap, not the motor.
-    fn motor_said(&mut self, what: &str, e: anyhow::Error) -> Result<()> {
-        if !self.motor_refused {
-            skyward_sys::kmsg(&format!("the motor took no {what}, and is left trying: {e:#}"))?;
-            self.motor_refused = true;
-        }
-        Ok(())
     }
 
     /// Take in the readings taken since the last turn.
@@ -2306,13 +2295,23 @@ impl<'a> Pages<'a> {
                 }
                 shown = true;
             }
-            // A controller that went dark with the panel takes its settings
-            // again once the panel is lit, and works from them only.
             if woke || self.blanked {
-                self.inputs.rearm()?;
+                if let Some(ms) = self.cfg.touch.resume_delay_ms {
+                    // A controller can echo its settings before it will take them.
+                    self.touch_resume = Some(Instant::now() + Duration::from_millis(ms.into()));
+                } else {
+                    self.inputs.rearm()?;
+                }
             }
             self.blanked = false;
+            if self.touch_resume.is_some_and(|at| Instant::now() >= at) {
+                self.touch_resume = None;
+                if let Err(e) = self.inputs.rearm() {
+                    let _ = skyward_sys::kmsg(&format!("restore touchscreen after wake: {e:#}"));
+                }
+            }
         } else if !self.blanked {
+            self.touch_resume = None;
             // Black out the panel's frame memory before the backlight goes
             // to 0 and the display off, so an OLED that floors the backlight
             // above zero rather than cutting it shows nothing as it goes off.
@@ -2369,7 +2368,8 @@ impl<'a> Pages<'a> {
         let until_due = self.app.deadline(now).map(|d| d.saturating_sub(now) as i32);
         // A resting panel turns off once its rest is over.
         let rest_left = self.rested_at.map(|at| REST.saturating_sub(at.elapsed()).as_millis() as i32);
-        let timeout = if ahead { 0 } else { until_due.into_iter().chain(rest_left).min().map_or(1000, |t| t.clamp(floor, 1000)) };
+        let touch_left = self.touch_resume.map(|at| at.saturating_duration_since(Instant::now()).as_millis() as i32);
+        let timeout = if ahead { 0 } else { until_due.into_iter().chain(rest_left).chain(touch_left).min().map_or(1000, |t| t.clamp(floor, 1000)) };
         sleeper.allow(self.may_sleep()?);
         let mut fds = vec![self.inputs.fd(), uevents.fd(), sleeper.fd()];
         if let Some(i) = &self.installer {
@@ -3542,8 +3542,9 @@ impl Pages<'_> {
                 }
             }
             Effect::ShellTo(folder) => self.shell_to(&folder, now)?,
-            Effect::Haptic => self.click()?,
-            Effect::Ticks => self.ticks()?,
+            Effect::Haptic => self.motor_effect(HapticScene::Click),
+            Effect::Ticks => self.motor_effect(HapticScene::ScreenOff),
+            Effect::HapticScene(scene) => self.motor_effect(scene),
             // The panel shows the last frame drawn, which is what is
             // saved; one that cannot be is the page's to report.
             Effect::Screenshot { storage } => {

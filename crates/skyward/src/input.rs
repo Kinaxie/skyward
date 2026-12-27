@@ -480,7 +480,9 @@ impl Inputs {
         }
         arm(&self.touch.writes, "again")?;
         skyward_sys::kmsg("told the touchscreen its settings again, woken with the panel")?;
-        schedule_rearm(&self.touch.writes);
+        if self.touch.resume_delay_ms.is_none() {
+            schedule_rearm(&self.touch.writes);
+        }
         Ok(())
     }
 

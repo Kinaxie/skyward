@@ -8,7 +8,7 @@ pub mod modprobe;
 /// Where a module source's files are in the recovery: the vendor_boot
 /// ramdisk's modules under /lib/modules, the vendor_dlkm and vendor
 /// partitions where they are mounted, and the kernel's own modules in
-/// system_dlkm, which it also keeps in one folder.
+/// system_dlkm, where they can be under flatten/ or straight in lib/.
 pub fn source_dirs(sources: &[String]) -> Result<Vec<PathBuf>> {
     let mut dirs = Vec::new();
     for source in sources {
@@ -25,10 +25,11 @@ pub fn source_dirs(sources: &[String]) -> Result<Vec<PathBuf>> {
 }
 
 /// Load `names` (module names without `.ko`) with their dependencies. Each
-/// comes from the first of `dirs` that holds it, and its dependencies from
-/// that directory's modules.dep; a module the kernel already has counts as
-/// loaded. Each requested root is inserted with its dependencies before the
-/// next root is resolved. Returns the files loaded, dependencies first.
+/// comes from the first of `dirs` that holds it. Dependencies stay with
+/// their module's tree until a file is absent, then use the first tree that
+/// holds it and follow that tree's modules.dep. A module the kernel already
+/// has counts as loaded. Each requested root is inserted with its
+/// dependencies before the next root is resolved.
 pub fn load(dirs: &[PathBuf], names: &[String]) -> Result<Vec<PathBuf>> {
     load_with(dirs, names, |path| insmod(path, ""))
 }
