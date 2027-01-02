@@ -1,6 +1,6 @@
 use crate::app::{
     BACKUP_PARTS,
-    BackupRefusal, Data, EraseStop, FileKind, FileRow, Held, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, SortKey, Source, TIME_ZONES, TermEnd,
+    BackupRefusal, Data, EraseStop, FileKind, FileRow, Held, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, SortBy, Source, TIME_ZONES, TermEnd,
 };
 use crate::lang::{Lang, Text};
 use crate::texts;
@@ -760,7 +760,7 @@ pub fn file_line(l: Lang, f: &FileRow, now: i64, zone: &TimeZone) -> String {
         FileKind::Folder { items: Some(n) } => {
             format!("{}{DIVIDER}{}", file_time(f.modified, true, now, zone), texts::files::line::items(l, *n as u64))
         }
-        FileKind::Folder { items: None } => l.pick(texts::common::UNREADABLE).to_string(),
+        FileKind::Folder { items: None } | FileKind::Unreadable => l.pick(texts::common::UNREADABLE).to_string(),
         FileKind::File => format!("{}{DIVIDER}{}", file_time(f.modified, false, now, zone), file_size(f.size)),
         FileKind::Link { target, .. } => texts::files::line::link_to(l, target),
         FileKind::Special => {
@@ -1267,13 +1267,12 @@ pub fn hour12_name(l: Lang, on: bool) -> &'static str {
 }
 
 /// What the file sort page calls the order `key` puts the files in.
-pub fn sort_name(l: Lang, key: SortKey) -> &'static str {
+pub fn sort_name(l: Lang, key: SortBy) -> &'static str {
     match key {
-        SortKey::AsListed => l.pick(texts::local::SORT_AS_LISTED),
-        SortKey::Name => l.pick(texts::local::SORT_NAME),
-        SortKey::Size => l.pick(texts::local::SORT_SIZE),
-        SortKey::Modified => l.pick(texts::local::SORT_MODIFIED),
-        SortKey::Kind => l.pick(texts::local::SORT_KIND),
+        SortBy::Name => l.pick(texts::local::SORT_NAME),
+        SortBy::Size => l.pick(texts::local::SORT_SIZE),
+        SortBy::Modified => l.pick(texts::local::SORT_MODIFIED),
+        SortBy::Kind => l.pick(texts::local::SORT_KIND),
     }
 }
 

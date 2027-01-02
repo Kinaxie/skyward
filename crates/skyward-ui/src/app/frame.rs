@@ -9,6 +9,28 @@ pub struct Hit {
     pub action: Action,
 }
 
+/// A round button at the right end of the bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarButton {
+    /// What it shows, and what touching it does.
+    pub glyph: widgets::Glyph,
+    pub action: Action,
+    /// There is nothing for it to do as the page stands: it shows faint in
+    /// its place, and answers nothing.
+    pub idle: bool,
+}
+
+impl BarButton {
+    pub fn new(glyph: widgets::Glyph, action: Action) -> BarButton {
+        BarButton { glyph, action, idle: false }
+    }
+
+    /// The button with nothing to do if `idle`.
+    pub fn idle(self, idle: bool) -> BarButton {
+        BarButton { idle, ..self }
+    }
+}
+
 /// A rendered page in page coordinates. The status-bar band at its top is
 /// left empty, and the `<`, the titles and the bar are laid over the page
 /// as it scrolls.
@@ -56,13 +78,10 @@ pub struct Frame {
     /// Where the text of each field stands, by what a finger on the field
     /// does: on its text, the finger also puts the cursor.
     pub fields: Vec<(Action, widgets::TextBox)>,
-    /// The round button at the right end of the bar: what it shows, and
-    /// what touching it does.
-    pub button: Option<(widgets::Glyph, Action)>,
     /// Icons at the right of the bar, left to right.
     pub tools: Vec<(widgets::Glyph, Action)>,
-    /// A second round button, to the left of that one.
-    pub second: Option<(widgets::Glyph, Action)>,
+    /// The round buttons at the right end of the bar, from that end on.
+    pub buttons: Vec<BarButton>,
     /// A list of what can be done, open over everything else of the page
     /// under the round button that opens it. While it is open only its
     /// choices answer, and a touch anywhere else closes it.
@@ -251,17 +270,15 @@ impl Frame {
             caret: None,
             tools: Vec::new(),
             fields: Vec::new(),
-            button: None,
-            second: None,
+            buttons: Vec::new(),
             menu: None,
         }
     }
 
-    /// The round buttons at the right end of the bar: each one's place
-    /// from that end, what it shows, and what touching it does.
-    pub fn buttons(&self) -> impl Iterator<Item = (usize, widgets::Glyph, Action)> {
-        let at = |place: usize, button: Option<(widgets::Glyph, Action)>| button.map(|(glyph, action)| (place, glyph, action));
-        at(0, self.button).into_iter().chain(at(1, self.second))
+    /// The round buttons of the bar that answer a touch: each one's place
+    /// from the bar's right end, and what touching it does.
+    pub fn answering(&self) -> impl Iterator<Item = (usize, Action)> {
+        self.buttons.iter().enumerate().filter(|(_, button)| !button.idle).map(|(place, button)| (place, button.action))
     }
 
     /// Where the control at `r` on the page shows, on screen, with the page

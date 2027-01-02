@@ -46,7 +46,7 @@ fn only_vendor_boot_requires_opt_in_and_the_configured_stock_digest_when_packing
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_skyward-pack"));
         cmd.args(["recovery", "--stock"]).arg(&stock)
             .arg("--config").arg(&config)
-            .args(["--binary", "unused", "--system-init", "unused", "--font", "unused", "--mono", "unused", "--mono-license", "unused", "--out"]).arg(&out);
+            .args(["--binary", "unused", "--system-init", "unused", "--icu", "unused", "--font", "unused", "--mono", "unused", "--mono-license", "unused", "--out"]).arg(&out);
         if opt_in {
             cmd.arg("--experimental-vendor-boot");
         }

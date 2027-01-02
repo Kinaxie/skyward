@@ -174,8 +174,8 @@ phone's model and codename, such as Xiaomi 17 Ultra (nezha). Check it against
 the slot the phone runs from, with the phone in fastboot mode:
 
 ```sh
-unzip skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.zip
-fastboot flash recovery skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.img
+unzip skyward-v0.7.0-nezha-OS4.0.4.0.XPACNXM.zip
+fastboot flash recovery skyward-v0.7.0-nezha-OS4.0.4.0.XPACNXM.img
 fastboot reboot recovery
 ```
 
@@ -249,7 +249,7 @@ Skyward builds with the version of Rust that `rust-toolchain.toml` names, with i
 the phone, and the packer for the computer:
 
 ```sh
-cargo ndk -t arm64-v8a --platform 30 build --release -p skyward
+cargo ndk -t arm64-v8a --platform 30 build --release -p skyward -p skyward-icu
 cargo build --release -p skyward-pack
 ```
 
@@ -275,6 +275,7 @@ target/release/skyward-pack recovery \
   --stock target/stock/nezha/recovery.img \
   --binary target/aarch64-linux-android/release/skyward \
   --system-init target/system-init/aarch64-linux-android/release/system-init \
+  --icu target/aarch64-linux-android/release/libicu.so \
   --config devices/nezha.toml \
   --font resources/fonts/MiSansVF.ttf \
   --mono resources/fonts/KirkMono-Regular.ttf \

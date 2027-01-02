@@ -139,8 +139,8 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 Skyward 需要已解锁的 bootloader。从 [Releases](https://github.com/kirklin/skyward/releases) 下载对应机型的 zip，每个文件都标有机型和代号，例如 Xiaomi 17 Ultra (nezha)。使用 `SHA256SUMS` 核对并解压之后，在手机处于 fastboot 模式的时候，把其中的镜像刷入当前运行槽位的 recovery 分区：
 
 ```sh
-unzip skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.zip
-fastboot flash recovery skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.img
+unzip skyward-v0.7.0-nezha-OS4.0.4.0.XPACNXM.zip
+fastboot flash recovery skyward-v0.7.0-nezha-OS4.0.4.0.XPACNXM.img
 fastboot reboot recovery
 ```
 
@@ -172,7 +172,7 @@ Skyward 可以在手机自身分区中的系统旁边安装第二系统，主系
 Skyward 使用 `rust-toolchain.toml` 指定版本的 Rust 和它的 `aarch64-linux-android` 目标、Android NDK r29 和 [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) 构建。recovery 服务针对手机构建，打包工具针对电脑构建：
 
 ```sh
-cargo ndk -t arm64-v8a --platform 30 build --release -p skyward
+cargo ndk -t arm64-v8a --platform 30 build --release -p skyward -p skyward-icu
 cargo build --release -p skyward-pack
 ```
 
@@ -195,6 +195,7 @@ target/release/skyward-pack recovery \
   --stock target/stock/nezha/recovery.img \
   --binary target/aarch64-linux-android/release/skyward \
   --system-init target/system-init/aarch64-linux-android/release/system-init \
+  --icu target/aarch64-linux-android/release/libicu.so \
   --config devices/nezha.toml \
   --font resources/fonts/MiSansVF.ttf \
   --mono resources/fonts/KirkMono-Regular.ttf \

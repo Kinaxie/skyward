@@ -170,13 +170,18 @@ impl App {
         let scroll = self.top().1;
         let mut fx = Vec::new();
         let pressing = self.pressing();
-        if leads && matches!(ev, Touch::Up(_)) {
-            self.finger = None;
+        match ev {
+            Touch::Up(_) if leads => self.finger = None,
+            Touch::Down(_, x, y) if self.finger.is_none() => self.lead = (x, y),
+            Touch::Move(_, x, y) if leads => self.lead = (x, y),
+            _ => {}
         }
         match ev {
             Touch::Down(_, x, y) if self.finger.is_some() => {
                 if let Some((key, rect)) = self.hit_at(&t, x, y, scroll).filter(|&(action, _)| typing::is_key(action)) {
                     fx.extend(self.key_touched(finger, key, self.on_glass(key, rect, scroll), x, y, None, now));
+                } else {
+                    self.pinch(finger, x, y);
                 }
             }
             Touch::Down(_, x, y) => {
@@ -235,11 +240,14 @@ impl App {
                 }
                 // A terminal's screen or the editor's text gliding stops
                 // under a finger landing on it, which holds it to scroll on.
-                let glided = self.glide.take().filter(|(glide, ..)| !glide.at(now).1);
+                let glided = self.glide.take().filter(|glide| !glide.fling().at(now).1);
                 let history = self.frame.as_ref().and_then(|fr| fr.scrollback).filter(|(r, _)| r.contains(x, y + scroll));
-                if let (Some(_), Some((_, pitch))) = (glided, history) {
+                if let (Some(glide), Some((_, pitch))) = (glided, history) {
                     self.finger = Some(finger);
-                    self.drag = Drag::History { last: y, carry: 0.0, pitch };
+                    self.drag = match glide {
+                        Glide::Rows { .. } => Drag::History { last: y, carry: 0.0, pitch },
+                        Glide::Text { .. } => Drag::Pan { last: (x, y), across: None },
+                    };
                     return fx;
                 }
                 // Anywhere else it stops such a page and holds it; the
@@ -279,14 +287,15 @@ impl App {
                     .filter(|&(a, r)| {
                         let plain = !matches!(
                             a,
-                            Action::Open(Screen::Search) | Action::Confirm(_) | Action::TypeInto(_) | Action::TypeIntoBackup(_) | Action::Caret | Action::Edit(_)
+                            Action::Open(Screen::Search) | Action::Confirm(_) | Action::TypeInto(_) | Action::TypeIntoBackup(_) | Action::Caret | Action::Edit(_) | Action::Term(_)
                         );
                         row_wide(&t, r) && plain
                     })
                     .map(|(_, r)| r);
                 self.drag = match hit {
-                    // A handle of the editor's selection is held at once.
-                    Some((Action::Edit(EditPart::Handle(end)), _)) => self.grab_handle(end, x, y + scroll, now),
+                    // A handle of the editor's text is held at once.
+                    Some((Action::Edit(part @ (EditPart::Handle(_) | EditPart::Grip)), _)) => self.grab_handle(part, x, y + scroll, now),
+                    Some((Action::Term(TermPart::Handle(end)), _)) => self.grab_term_handle(end, x, y, now),
                     Some((Action::Slider(which), track)) => {
                         self.slider_haptic = None;
                         self.set_slider(&t, which, track, x);
@@ -317,6 +326,12 @@ impl App {
                 };
             }
             Touch::Move(_, x, y) if !leads => {
+                if let Drag::Pinch { other, span, from, .. } = self.drag
+                    && other == finger
+                {
+                    self.drag = Drag::Pinch { other, at: (x, y), span, from };
+                    return self.pinched();
+                }
                 let Some(k) = self.key_holds.iter().position(|hold| hold.finger == finger) else { return fx };
                 let hold = self.key_holds[k];
                 let (dx, dy) = (x - hold.x, y - hold.y);
@@ -334,6 +349,19 @@ impl App {
                         self.drag =
                             Drag::Edge { start: hold.x + sidebar_w, from_left, armed: false, x: x + sidebar_w, cy: hold.y - m.dp(CUE_LIFT_DP) };
                         self.dirty = true;
+                    }
+                    // A finger going on along the editor's keys turns their
+                    // page, wherever on a key it came down: from near the
+                    // key's side it is off it well before it has gone far
+                    // enough to turn them.
+                    _ if matches!((hold.action, hold.stage), (Action::Edit(EditPart::Key(_)), KeyStage::Waiting { .. } | KeyStage::Left))
+                        && self.on_edit_keys(hold.y)
+                        && dx.abs() > m.dp(KEY_SWIPE_DP)
+                        && dx.abs() > dy.abs() * 1.5 =>
+                    {
+                        fx.extend(self.key_left(k, now));
+                        self.key_holds[k].stage = KeyStage::Spent;
+                        fx.extend(self.turn_keys(dx < 0.0));
                     }
                     _ if !on_key => fx.extend(self.key_left(k, now)),
                     _ => {}
@@ -362,15 +390,29 @@ impl App {
                         _ if dy.abs() > slop && self.menu_open() => Drag::Held,
                         // The mark that shows where the editor's view
                         // stands is dragged from where the finger took it.
-                        _ if dy.abs() > slop && action == Some(Action::Edit(EditPart::Thumb)) => {
+                        _ if dy.abs() > slop && matches!(action, Some(Action::Edit(EditPart::Thumb) | Action::Term(TermPart::Thumb))) => {
                             let grab = self.thumb_grab(y0);
                             self.drag_thumb(grab, y);
                             Drag::Thumb { grab }
                         }
+                        // The editor's text goes with the finger, one way
+                        // at a time; its keys turn their page.
+                        _ if dx.abs() > slop && dx.abs() > dy.abs() && self.on_edit_keys(y0) => {
+                            fx.extend(self.turn_keys(dx < 0.0));
+                            Drag::Held
+                        }
+                        _ if self.screen() == Screen::Editor && dx.abs().max(dy.abs()) > slop && self.editor_layout().card.contains(x0, y0) => {
+                            let across = dx.abs() > dy.abs() && !self.state.editor.as_ref().is_some_and(Editor::wraps);
+                            let by = if across { dx } else { dy };
+                            self.tracker.clear();
+                            self.tracker.add(now, if across { x } else { y });
+                            self.pan_text(by - by.clamp(-slop, slop), across);
+                            Drag::Pan { last: (x, y), across: Some(across) }
+                        }
                         _ if dy.abs() > slop => {
                             let history = self.frame.as_ref().and_then(|fr| fr.scrollback).filter(|(r, _)| r.contains(x0, y0 + scroll));
                             if let Some((_, pitch)) = history {
-                                self.scroll_history(y0, y, 0.0, pitch)
+                                self.scroll_history(y0, y, 0.0, pitch, &mut fx)
                             } else {
                                 // A page still gliding or springing back is
                                 // caught where it has got to; one at rest
@@ -424,7 +466,7 @@ impl App {
                 }
                 Drag::History { last, carry, pitch } => {
                     self.tracker.add(now, y);
-                    self.drag = self.scroll_history(last, y, carry, pitch);
+                    self.drag = self.scroll_history(last, y, carry, pitch, &mut fx);
                 }
                 Drag::Modal { action: Some(Action::Caret), x: start }
                     if !self.state.new_folder_closing && (x - start).abs() > slop && self.field.is_some() =>
@@ -434,9 +476,31 @@ impl App {
                     self.drag = self.drag_caret(field, x, now + CARET_CREEP_MS);
                 }
                 modal @ Drag::Modal { .. } => self.drag = modal,
-                Drag::Handle { off, next, .. } => {
-                    self.move_handle(off, (x, y));
-                    self.drag = Drag::Handle { off, at: (x, y), next };
+                Drag::Pan { last, across } => {
+                    let (dx, dy) = (x - last.0, y - last.1);
+                    let wraps = self.state.editor.as_ref().is_none_or(Editor::wraps);
+                    let across = across.or_else(|| (dx.hypot(dy) > slop / 2.0).then(|| dx.abs() > dy.abs() && !wraps));
+                    self.drag = match across {
+                        Some(across) => {
+                            self.tracker.add(now, if across { x } else { y });
+                            self.pan_text(if across { dx } else { dy }, across);
+                            Drag::Pan { last: (x, y), across: Some(across) }
+                        }
+                        None => Drag::Pan { last, across },
+                    };
+                }
+                pinch @ Drag::Pinch { .. } => {
+                    self.drag = pinch;
+                    fx.extend(self.pinched());
+                }
+                Drag::Handle { what, off, from, moved, next, .. } => {
+                    // A finger that only wavers where it holds the cursor
+                    // or the text moves nothing.
+                    let moved = moved || (x - from.0).hypot(y - from.1) > slop;
+                    if moved {
+                        self.move_handle(what, off, (x, y));
+                    }
+                    self.drag = Drag::Handle { what, off, from, at: (x, y), moved, next };
                 }
                 Drag::Thumb { grab } => {
                     self.drag_thumb(grab, y);
@@ -448,6 +512,10 @@ impl App {
                 Drag::Idle => {}
             },
             Touch::Up(_) if !leads => {
+                if matches!(self.drag, Drag::Pinch { other, .. } if other == finger) {
+                    self.drag = Drag::Held;
+                    fx.extend(self.tell_term());
+                }
                 if let Some(k) = self.key_holds.iter().position(|hold| hold.finger == finger) {
                     fx.extend(self.key_lifted(k, now));
                 }
@@ -457,6 +525,9 @@ impl App {
                 // included, puts the cursor there.
                 Drag::Press { x, y, action: None | Some(Action::Edit(EditPart::Thumb)), .. } if self.screen() == Screen::Editor => {
                     self.text_tapped(x, y + scroll, now)
+                }
+                Drag::Press { x, y, action: None | Some(Action::Term(TermPart::Thumb)), .. } if self.screen() == Screen::Terminal => {
+                    fx.extend(self.term_tapped(x, y));
                 }
                 Drag::Press { x, action: Some(a), .. } => {
                     if let Some(p) = &mut self.row_press {
@@ -470,14 +541,27 @@ impl App {
                         self.put_caret(&field, x);
                     }
                 }
-                Drag::Handle { .. } => self.drop_handle(),
+                Drag::Handle { what, moved, .. } => self.drop_handle(what, moved),
+                Drag::Pinch { .. } => fx.extend(self.tell_term()),
+                Drag::Pan { across, .. } => {
+                    // A finger lifted while still moving sends the text
+                    // gliding on.
+                    let speed = self.tracker.velocity(now);
+                    match across {
+                        Some(across) if speed.abs() >= m.dp(MIN_FLING_DP) => {
+                            let speed = speed.clamp(-m.dp(MAX_FLING_DP), m.dp(MAX_FLING_DP));
+                            self.glide = Some(Glide::Text { fling: Fling::new(now, 0.0, speed, self.px_per_dp * 160.0), across, gone: 0.0 });
+                        }
+                        _ => self.text_rests(),
+                    }
+                }
                 Drag::History { pitch, .. } => {
                     // A finger lifted while still moving sends the rows
                     // gliding on.
                     let speed = self.tracker.velocity(now);
                     if speed.abs() >= m.dp(MIN_FLING_DP) {
                         let speed = speed.clamp(-m.dp(MAX_FLING_DP), m.dp(MAX_FLING_DP));
-                        self.glide = Some((Fling::new(now, 0.0, speed, self.px_per_dp * 160.0), pitch, 0));
+                        self.glide = Some(Glide::Rows { fling: Fling::new(now, 0.0, speed, self.px_per_dp * 160.0), pitch, rows: 0 });
                     }
                 }
                 Drag::Scroll { .. } if self.pull != 0.0 => {
@@ -554,7 +638,7 @@ impl App {
         let on_strip = strip.filter(|&(p, top)| y >= top && y < top + p.canvas.h as f32);
         let dock = fr.dock.as_ref().map(|d| (d, self.h as f32 - d.canvas.h as f32));
         let on_dock = dock.filter(|&(_, top)| y >= top);
-        let button = fr.buttons().map(|(place, _, a)| (a, widgets::button_rect(t, place))).find(|(_, r)| r.contains(x, y));
+        let button = fr.answering().map(|(place, a)| (a, widgets::button_rect(t, place))).find(|(_, r)| r.contains(x, y));
         let tool = fr.tools.iter().enumerate().find_map(|(i, (_, action))| {
             let r = widgets::tool_rect(t, i, fr.tools.len());
             r.contains(x, y).then_some((*action, r))
@@ -587,7 +671,7 @@ impl App {
     /// The button a finger holds down, which shows held at once: `<`, the
     /// search page's round button, or the home page's search bar.
     pub(super) fn pressing(&self) -> Option<Action> {
-        let button = |a: Action| self.frame.iter().flat_map(|fr| fr.buttons()).any(|(_, _, of)| of == a);
+        let button = |a: Action| self.frame.iter().flat_map(|fr| fr.answering()).any(|(_, of)| of == a);
         match self.drag {
             Drag::Press { action: Some(a @ (Action::Back | Action::CloseSearch | Action::Open(Screen::Search))), .. } => Some(a),
             Drag::Press { action: Some(a), .. } if button(a) => Some(a),

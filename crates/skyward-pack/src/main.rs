@@ -55,6 +55,10 @@ enum Cmd {
         /// statically.
         #[arg(long)]
         system_init: PathBuf,
+        /// What the phone's C library asks of characters past ASCII,
+        /// skyward-icu built for the device.
+        #[arg(long)]
+        icu: PathBuf,
         /// The device configuration, devices/<codename>.toml.
         #[arg(long)]
         config: PathBuf,
@@ -133,7 +137,7 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, extra, experimental_vendor_boot, out } => {
+        Cmd::Recovery { stock, binary, system_init, icu, config, font, mono, mono_license, extra, experimental_vendor_boot, out } => {
             let config_bytes = std::fs::read_to_string(&config).with_context(|| format!("read {}", config.display()))?;
             let config = DeviceConfig::parse(&config_bytes).with_context(|| format!("parse {}", config.display()))?;
             let partition = config.stock.as_ref().map_or(StockPartition::Recovery, |stock| stock.partition);
@@ -147,7 +151,7 @@ fn main() -> Result<()> {
             let metadata = avb::stock_metadata(&stock_bytes)
                 .with_context(|| format!("{} has no valid AVB footer and vbmeta image", stock.display()))?;
             let files = RecoveryFiles {
-                config: config_bytes.as_bytes(), binary: &binary, system_init: &system_init, font: &font,
+                config: config_bytes.as_bytes(), binary: &binary, system_init: &system_init, icu: &icu, font: &font,
                 mono: &mono, mono_license: &mono_license, extra: extra.as_deref(),
             };
             let update = |rd: &mut Ramdisk| patch_ramdisk(rd, &stock, partition, &files);
@@ -200,6 +204,7 @@ struct RecoveryFiles<'a> {
     config: &'a [u8],
     binary: &'a Path,
     system_init: &'a Path,
+    icu: &'a Path,
     font: &'a Path,
     mono: &'a Path,
     mono_license: &'a Path,
@@ -207,7 +212,7 @@ struct RecoveryFiles<'a> {
 }
 
 fn patch_ramdisk(rd: &mut Ramdisk, stock: &Path, partition: StockPartition, files: &RecoveryFiles<'_>) -> Result<()> {
-    let RecoveryFiles { config, binary, system_init, font, mono, mono_license, extra } = *files;
+    let RecoveryFiles { config, binary, system_init, icu, font, mono, mono_license, extra } = *files;
     // A stock recovery ramdisk has no third-party tree; refuse to build
     // on top of another custom recovery.
     if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
@@ -241,6 +246,9 @@ fn patch_ramdisk(rd: &mut Ramdisk, stock: &Path, partition: StockPartition, file
         rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
     }
     rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
+    if rd.find(paths::ICU).is_none() {
+        rd.add(paths::ICU, 0o644, read(icu)?)?;
+    }
     if let Some(root) = extra {
         add_tree(rd, root, root)?;
     }
